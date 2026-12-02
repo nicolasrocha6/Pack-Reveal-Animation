@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#07070b" />
+    <title>Lights Out — Pack Reveal</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <div id="ui">
+      <div id="loading">Loading…</div>
+
+      <div id="hint" class="hidden">
+        <span class="hint-arrow">⟶</span>
+        <span>Swipe across the top to rip</span>
+        <small>or tap the pack</small>
+      </div>
+
+      <div id="result" class="hidden">
+        <div id="result-tier"></div>
+        <div id="result-name">Placeholder Card</div>
+        <button id="again">Open another</button>
+      </div>
+
+      <label id="debug">
+        Pull
+        <select id="force-tier">
+          <option value="random">Random</option>
+          <option value="0">Chrome</option>
+          <option value="1">Green</option>
+          <option value="2">Blue</option>
+          <option value="3">Orange</option>
+          <option value="4">Purple</option>
+          <option value="5">Gold</option>
+        </select>
+      </label>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

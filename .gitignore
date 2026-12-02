@@ -1,0 +1,7 @@
+node_modules
+dist
+.DS_Store
+
+# Reference footage (third-party), not part of the project
+*.MP4
+*.mp4

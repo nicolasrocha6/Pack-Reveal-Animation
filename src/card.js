@@ -1,0 +1,130 @@
+import * as THREE from 'three';
+import { ART_W, ART_H, TIERS } from './textures.js';
+
+export const CARD_W = 2;
+export const CARD_H = CARD_W * (ART_H / ART_W);
+const RADIUS = (58 / ART_W) * CARD_W; // measured from the artwork
+const THICK = 0.024;
+
+function roundedShape(w, h, r) {
+  const s = new THREE.Shape();
+  const x = -w / 2, y = -h / 2;
+  s.moveTo(x + r, y);
+  s.lineTo(x + w - r, y);
+  s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + h - r);
+  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h);
+  s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r);
+  s.quadraticCurveTo(x, y, x + r, y);
+  return s;
+}
+
+const shape = roundedShape(CARD_W, CARD_H, RADIUS);
+
+const faceGeo = (() => {
+  const g = new THREE.ShapeGeometry(shape, 10);
+  const p = g.attributes.position, uv = g.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    uv.setXY(i, (p.getX(i) + CARD_W / 2) / CARD_W, (p.getY(i) + CARD_H / 2) / CARD_H);
+  }
+  return g;
+})();
+
+const edgeGeo = new THREE.ExtrudeGeometry(shape, {
+  depth: THICK,
+  bevelEnabled: false,
+  curveSegments: 10,
+}).translate(0, 0, -THICK / 2);
+
+/**
+ * A card is a Group with:
+ *   +Z face: card back art (what you see in the lineup)
+ *   -Z face: card front (revealed by the flip)
+ * Materials are per card so each can be lit independently.
+ */
+export function createCard(tierIndex, tx) {
+  const tier = TIERS[tierIndex];
+  const color = new THREE.Color(tier.color);
+
+  const back = new THREE.MeshPhysicalMaterial({
+    map: tx.arts[tierIndex],
+    metalness: 1,
+    metalnessMap: tx.cardORM,
+    roughness: 1,
+    roughnessMap: tx.cardORM,
+    bumpMap: tx.cardORM,
+    bumpScale: 2.5,
+    iridescence: 0.55,
+    iridescenceMap: tx.cardORM,
+    iridescenceIOR: 1.7,
+    iridescenceThicknessMinimum: 180,
+    iridescenceThicknessMaximum: 520,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.12,
+    emissive: 0xffffff,
+    emissiveMap: tx.arts[tierIndex],
+    emissiveIntensity: 0,
+    envMap: tx.env,
+    envMapIntensity: 0.15,
+  });
+
+  const front = new THREE.MeshPhysicalMaterial({
+    map: tx.fronts[tierIndex],
+    roughness: 0.35,
+    metalness: 0.1,
+    clearcoat: 1,
+    clearcoatRoughness: 0.08,
+    emissive: 0xffffff,
+    emissiveMap: tx.fronts[tierIndex],
+    emissiveIntensity: 0,
+    envMap: tx.env,
+    envMapIntensity: 0.15,
+  });
+
+  const edge = new THREE.MeshStandardMaterial({
+    color,
+    metalness: 0.9,
+    roughness: 0.3,
+    emissive: color,
+    emissiveIntensity: 0,
+    envMap: tx.env,
+    envMapIntensity: 0.15,
+  });
+
+  const g = new THREE.Group();
+  const backMesh = new THREE.Mesh(faceGeo, back);
+  backMesh.position.z = THICK / 2 + 0.0008;
+  const frontMesh = new THREE.Mesh(faceGeo, front);
+  frontMesh.rotation.y = Math.PI;
+  frontMesh.position.z = -THICK / 2 - 0.0008;
+  const edgeMesh = new THREE.Mesh(edgeGeo, edge);
+  g.add(backMesh, frontMesh, edgeMesh);
+
+  g.userData = {
+    tierIndex,
+    color,
+    mats: [back, front, edge],
+    // 0 = in the dark, 1 = fully lit by its light bank
+    lit: 0,
+  };
+  return g;
+}
+
+/** Drive how "lit" a card looks (emissive fill + env reflections). */
+export function setCardLit(card, v, envBoost = 1) {
+  const [back, front, edge] = card.userData.mats;
+  card.userData.lit = v;
+  back.emissiveIntensity = 0.42 * v;
+  front.emissiveIntensity = 0.55 * v;
+  edge.emissiveIntensity = 0.35 * v;
+  const env = 0.05 + 0.9 * v * envBoost;
+  back.envMapIntensity = env;
+  front.envMapIntensity = env;
+  edge.envMapIntensity = env;
+}
+
+export function disposeCard(card) {
+  card.userData.mats.forEach((m) => m.dispose());
+}
