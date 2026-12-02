@@ -15,6 +15,7 @@ import { createBank, setBank, disposeBank, Sparks, GrainShader } from './fx.js';
 const $ = (id) => document.getElementById(id);
 const BG = new THREE.Color('#07070b');
 const FLOOR_Y = -CARD_H / 2 - 0.35;
+const TOP = CARD_H / 2 + 1.35; // height of the overhead light fixture
 const haptic = (p) => navigator.vibrate?.(p);
 
 // --- Renderer / scene ------------------------------------------------------
@@ -75,11 +76,14 @@ const world = {
   whiteout: 0,
   shake: 0,
   glow: 0,
-  pools: 1,
   fov: 35,
-  follow: 0, // 0 = camera on its tweened path, 1 = camera chasing the light
-  orbit: 0,
+  follow: 0, // 0 = camera on its tweened path, 1 = stream camera
   runway: 0,
+  gate: 0, // the gate light
+  gateFlick: 1,
+  gateBoost: 1,
+  push: 0, // stream camera creeping in
+  fog: 0.032,
 };
 
 // --- Lights ----------------------------------------------------------------
@@ -98,6 +102,7 @@ flash.target = flashTarget;
 const bankSpot = new THREE.SpotLight(0xffffff, 0, 14, 0.5, 0.55, 1.2);
 const bankTarget = new THREE.Object3D();
 bankSpot.target = bankTarget;
+bankSpot.position.set(0, TOP - 0.05, 1.2);
 
 const burst = new THREE.PointLight(0xffffff, 0, 8, 1.6);
 burst.position.set(0, TEAR_Y + 0.3, 0.6);
@@ -166,104 +171,213 @@ composer.addPass(grain);
 let tx, pack;
 let state = 'loading';
 let cards = [];
-let banks = [];
 let hero = null;
 let master = null;
+let plan = null;
 const pointer = new THREE.Vector2(); // -1..1, smoothed in the loop
 const pointerRaw = new THREE.Vector2();
 const rip = { active: false, dir: 0, progress: 0, x0: 0, t0: 0, lastEmit: 0 };
 
-// The line is a long curve bending away into the dark. A low, wide-angle
-// camera near the front gives strong perspective: near cards loom, far ones
-// shrink into the fog.
-const LINE_R = 6; // curve radius
-const LINE_STEP = 1.9; // spacing along the curve
-const CAM_BASE = new THREE.Vector3(-6.5, 2.4, 3.0); // where the camera lives during the chase
-const DIM = 0.12; // how lit an idle card in the line is
-const LINE_N = 7;
+// --- The stream ------------------------------------------------------------
+// Cards pour out of the dark along a long curving track, through one fixed
+// light (the gate) and off past the camera. The stream slows down, and
+// whichever card stops in the light is yours.
 
-function lineupPos(i) {
-  const th = (i * LINE_STEP) / LINE_R;
-  return new THREE.Vector3(LINE_R * (1 - Math.cos(th)), 0, -LINE_R * Math.sin(th));
-}
-// Each card turns to face the camera, so the curve fans them out
-function lineupRot(i) {
-  const p = lineupPos(i);
-  return Math.atan2(CAM_BASE.x - p.x, CAM_BASE.z - p.z) - 0.12;
-}
-// Unit vector from a card toward the camera (flat)
-function toCamera(p) {
-  return CAM_BASE.clone().sub(p).setY(0).normalize();
+const SP = 2.4; // spacing between cards along the track
+const DIM = 0.1; // how lit a card out of the light is
+const WINDOW = 44; // how far up the track cards are drawn
+
+// Downstream (whips off past the camera) → gate at the origin → upstream,
+// snaking up the screen into the dark so a long line fits a portrait phone
+const trackCurve = new THREE.CatmullRomCurve3(
+  [
+    [6.8, 0.6, 10.5], [4.6, 0.1, 6.4], [2.1, 0, 2.8], [0, 0, 0],
+    [2.37, 1.06, -4.68], [4.37, 2.75, -9.21], [5.04, 5.14, -15.11], [4.62, 8.07, -21.02],
+    [5.78, 11.95, -27.16], [10.26, 15.91, -32.23], [15.5, 19.93, -36.71], [19.33, 23.89, -41.57],
+  ].map((a) => new THREE.Vector3(...a)),
+  false,
+  'centripetal'
+);
+
+// Arc-length table; s = 0 at the gate, s > 0 upstream
+const TRACK = (() => {
+  const N = 1600;
+  const pts = trackCurve.getSpacedPoints(N);
+  let gi = 0, best = Infinity;
+  pts.forEach((p, i) => {
+    const d = p.lengthSq();
+    if (d < best) { best = d; gi = i; }
+  });
+  const ds = trackCurve.getLength() / N;
+  return { pts, ds, gi, min: -gi * ds, max: (N - gi) * ds };
+})();
+
+function trackAt(s, out = new THREE.Vector3()) {
+  const n = TRACK.pts.length - 1;
+  const f = THREE.MathUtils.clamp(TRACK.gi + s / TRACK.ds, 0, n);
+  const i = Math.min(Math.floor(f), n - 1);
+  return out.copy(TRACK.pts[i]).lerp(TRACK.pts[i + 1], f - i);
 }
 
-/**
- * Chase camera: stays near the front of the line but whip-pans after the
- * light with a little lag, leans toward it, and drifts in a slow arc.
- */
-const LINE_MID = lineupPos(2.2);
-const chaseCam = {
-  aimAt: new THREE.Vector3(),
-  look: new THREE.Vector3(),
+// Camera beside the gate, looking up the track into the dark
+const SCAM_POS = new THREE.Vector3(-2.2, 1.4, 6.6);
+const SCAM_TGT = new THREE.Vector3(2.0, 1.9, -6);
+
+function fitScale() {
+  return Math.max(1, 0.68 / camera.aspect);
+}
+// Where the stream camera sits once fitted to the screen (cards turn to face it)
+function streamCamRef(out = new THREE.Vector3()) {
+  return out.copy(SCAM_POS).sub(SCAM_TGT).multiplyScalar(Math.sqrt(fitScale())).add(SCAM_TGT);
+}
+
+const stream = {
+  on: false,
+  S: 0, // how far the stream has travelled; card j sits at s = j*SP - S
+  prevS: 0,
+  v: 0,
+  spd: 0, // 0..1
+  idx: 0,
+  near: 0, // how centred the nearest card is in the gate
+  lock: false,
+  gateColor: new THREE.Color('#ffffff'),
+};
+
+const streamCam = {
   pos: new THREE.Vector3(),
   target: new THREE.Vector3(),
-  color: new THREE.Color('#ffffff'),
-  snap(p) {
-    this.aimAt.copy(p);
-    this.look.copy(p);
-  },
-  aim(p, color) {
-    this.aimAt.copy(p);
-    this.color.set(color);
-  },
   update(dt, t) {
-    this.look.lerp(this.aimAt, 1 - Math.exp(-dt * 3.2));
-    this.target.copy(this.look).lerp(LINE_MID, 0.3);
-    this.target.y += 0.35;
-    // Orbit the base position around the line's middle
-    const off = CAM_BASE.clone().sub(LINE_MID).applyAxisAngle(THREE.Object3D.DEFAULT_UP, world.orbit);
-    this.pos.copy(LINE_MID).add(off);
-    // Lean toward the light, plus a little handheld sway
-    this.pos.lerp(this.look, 0.07);
-    this.pos.x += Math.sin(t * 0.7) * 0.12;
-    this.pos.y += Math.sin(t * 0.9 + 1.3) * 0.08;
+    const spd = stream.spd;
+    this.target.copy(SCAM_TGT);
+    this.target.y += Math.sin(t * 0.6) * 0.08;
+    // Creep in as the stream slows; handheld sway; buffeting at speed
+    this.pos.copy(SCAM_POS).lerp(SCAM_TGT, world.push * 0.18);
+    this.pos.x += Math.sin(t * 0.7) * 0.12 + (Math.random() - 0.5) * 0.05 * spd;
+    this.pos.y += Math.sin(t * 0.9 + 1.3) * 0.08 + (Math.random() - 0.5) * 0.05 * spd;
   },
 };
 
-// Runway lights: two rows of floor dots tracing the curve, glowing where the light is
+// The gate: one overhead fixture + cone, tinted by whatever card is in it
+const gate = createBank('#ffffff', TOP - FLOOR_Y + 0.6, 1.75);
+gate.position.set(0, TOP, 0);
+gate.visible = false;
+scene.add(gate);
+
+// Runway lights: two rows along the track. Each card heats the lights under
+// it in its own colour, and the heat fades slowly, so fast cards leave trails.
 const runway = (() => {
-  const dots = [];
-  for (let sArc = -1.6; sArc <= (LINE_N - 1) * LINE_STEP + 2.5; sArc += 0.55) {
-    const th = sArc / LINE_R;
-    const c = new THREE.Vector3(LINE_R * (1 - Math.cos(th)), FLOOR_Y + 0.015, -LINE_R * Math.sin(th));
-    const nrm = new THREE.Vector3(Math.cos(th), 0, Math.sin(th));
-    dots.push(c.clone().addScaledVector(nrm, 1.45), c.clone().addScaledVector(nrm, -1.45));
-  }
+  const STEP = 0.45;
+  const HALF = 1.45;
+  const s0 = TRACK.min + 0.3;
+  const s1 = Math.min(TRACK.max - 0.3, WINDOW + 6);
+  const n = Math.floor((s1 - s0) / STEP) + 1;
+  const sOf = new Float32Array(n);
+  const heat = new Float32Array(n * 3);
   const mesh = new THREE.InstancedMesh(
     new THREE.CircleGeometry(0.075, 12).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
-    dots.length
+    n * 2
   );
   const m = new THREE.Matrix4();
-  dots.forEach((d, i) => {
-    mesh.setMatrixAt(i, m.makeTranslation(d.x, d.y, d.z));
-    mesh.setColorAt(i, new THREE.Color(0, 0, 0));
-  });
+  const p = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), nrm = new THREE.Vector3();
+  const black = new THREE.Color(0, 0, 0);
+  for (let k = 0; k < n; k++) {
+    const s = s0 + k * STEP;
+    sOf[k] = s;
+    trackAt(s, p);
+    trackAt(s + 0.1, a).sub(trackAt(s - 0.1, b));
+    nrm.set(a.z, 0, -a.x).normalize();
+    [1, -1].forEach((side, q) => {
+      mesh.setMatrixAt(k * 2 + q, m.makeTranslation(p.x + nrm.x * HALF * side, FLOOR_Y + p.y + 0.015, p.z + nrm.z * HALF * side));
+      mesh.setColorAt(k * 2 + q, black);
+    });
+  }
   mesh.frustumCulled = false;
   scene.add(mesh);
-  const base = new THREE.Color(0.3, 0.28, 0.5);
+
+  const base = new THREE.Color(0.22, 0.2, 0.42);
   const c = new THREE.Color();
   return {
-    update() {
-      for (let i = 0; i < dots.length; i++) {
-        const d2 = dots[i].distanceToSquared(chaseCam.look);
-        const hot = Math.exp(-d2 / 1.6) * world.follow;
-        c.copy(base).lerp(chaseCam.color, hot).multiplyScalar((1 + hot * 4) * world.runway);
-        mesh.setColorAt(i, c);
+    reset() {
+      heat.fill(0);
+    },
+    update(dt) {
+      const decay = Math.exp(-dt * 3.2);
+      for (let i = 0; i < heat.length; i++) heat[i] *= decay;
+      if (stream.on) {
+        cards.forEach((card, j) => {
+          const ud = card.userData;
+          if (ud.free || ud.gone || !card.visible) return;
+          const k = Math.round((j * SP - stream.S - s0) / STEP);
+          for (let q = k - 1; q <= k + 1; q++) {
+            if (q < 0 || q >= n) continue;
+            heat[q * 3] = Math.max(heat[q * 3], ud.color.r * ud.fade);
+            heat[q * 3 + 1] = Math.max(heat[q * 3 + 1], ud.color.g * ud.fade);
+            heat[q * 3 + 2] = Math.max(heat[q * 3 + 2], ud.color.b * ud.fade);
+          }
+        });
+      }
+      for (let k = 0; k < n; k++) {
+        const g = Math.exp(-(sOf[k] * sOf[k]) / 3) * world.gate;
+        c.copy(base);
+        c.r += heat[k * 3] * 2.2 + stream.gateColor.r * g * 2;
+        c.g += heat[k * 3 + 1] * 2.2 + stream.gateColor.g * g * 2;
+        c.b += heat[k * 3 + 2] * 2.2 + stream.gateColor.b * g * 2;
+        c.multiplyScalar(world.runway);
+        mesh.setColorAt(k * 2, c);
+        mesh.setColorAt(k * 2 + 1, c);
       }
       mesh.instanceColor.needsUpdate = true;
     },
   };
 })();
+
+const camRef = new THREE.Vector3();
+
+/** Place every card on the track and light it by how close it is to the gate. */
+function updateStream(dt, t) {
+  const S = stream.S;
+  const vRaw = (S - stream.prevS) / Math.max(dt, 1e-3);
+  stream.prevS = S;
+  stream.v += (vRaw - stream.v) * (1 - Math.exp(-dt * 10));
+  const spd = THREE.MathUtils.clamp(Math.abs(stream.v) / 22, 0, 1);
+  stream.spd = spd;
+
+  // A tick each time a card crosses the gate
+  const idx = Math.round(S / SP);
+  if (idx !== stream.idx) {
+    stream.idx = idx;
+    haptic(spd > 0.4 ? 2 : 7);
+  }
+
+  streamCamRef(camRef);
+  let near = 0;
+  let nearColor = null;
+  cards.forEach((c, j) => {
+    const ud = c.userData;
+    if (ud.free) return;
+    const s = j * SP - S;
+    c.visible = !ud.gone && s > TRACK.min + 0.5 && s < WINDOW;
+    if (!c.visible) return;
+    trackAt(s, c.position);
+    const g = Math.exp(-(s * s) / 1.3); // in the light
+    const spill = Math.exp(-(s * s) / 12) * 0.15; // neighbours catch a little
+    if (g > near) { near = g; nearColor = ud.color; }
+    // Lift into the light; bob when slow; lean back and flutter at speed
+    c.position.y += g * 0.12 + Math.sin(t * 1.4 + j) * 0.04 * (1 - spd) + ud.sink;
+    const yaw = Math.atan2(camRef.x - c.position.x, camRef.z - c.position.z);
+    c.rotation.set(
+      -spd * 0.22 - g * 0.06,
+      yaw + Math.sin(t * 7 + j * 1.7) * 0.06 * spd,
+      Math.sin(t * 9 + j) * 0.05 * spd
+    );
+    ud.lit = Math.min(0.85, DIM + (0.8 - DIM) * g + spill) * ud.fade;
+  });
+  stream.near = near;
+  if (nearColor && !stream.lock) stream.gateColor.lerp(nearColor, 1 - Math.exp(-dt * (6 + spd * 20)));
+}
+
+// --- Picking what's in the stream -------------------------------------------
 
 function pickTier() {
   const forced = $('force-tier').value;
@@ -277,144 +391,88 @@ function pickTier() {
   return 0;
 }
 
-let plan = null; // { heroIndex, path: [{ i, t, dwell }], end }
-
-const shuffle = (a) => {
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-};
-
-/** Weighted pick among the lower tiers (Chrome → Orange) for filler cards. */
-function fillerTier() {
-  const pool = TIERS.slice(0, 4);
-  const total = pool.reduce((s, t) => s + t.weight, 0);
+// The stream is richer than the real odds, so it always looks exciting
+const STREAM_W = [30, 26, 20, 13, 7, 4];
+function streamFiller() {
+  const total = STREAM_W.reduce((a, b) => a + b, 0);
   let r = Math.random() * total;
-  for (let i = 0; i < pool.length; i++) {
-    r -= pool[i].weight;
+  for (let i = 0; i < STREAM_W.length; i++) {
+    r -= STREAM_W[i];
     if (r <= 0) return i;
   }
   return 0;
 }
+const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
 
 /**
- * The chase light bounces back and forth along the line (ping-pong),
- * speeding up, cruising, then decelerating to land on the hero.
- * Rarer pulls get a longer chase.
+ * Speed profile: accelerate (power2.in), then a long slowdown (power3/4.out)
+ * with matched velocity at the join. Two endings:
+ *   fake  – it seems to stop on the card before yours, stutters, slips on
+ *   crawl – the last card creeps into the light
  */
-function buildChase(heroIndex, heroTier) {
-  const n = LINE_N;
-  const period = 2 * (n - 1);
-  const v0 = Math.floor(Math.random() * period);
-  const at = (k) => {
-    const x = (v0 + k) % period;
-    return x <= n - 1 ? x : period - x;
-  };
-  const minHops = 18 + heroTier * 2 + Math.floor(Math.random() * 4);
-  let K = minHops;
-  while (at(K) !== heroIndex) K++;
+function buildStream(heroTier) {
+  const fake = Math.random() < (heroTier >= 4 ? 0.7 : 0.55);
+  const k = fake ? 3 : 4; // slowdown ease power + 1
+  const T0 = 0.7;
+  const T1 = 3.4 + heroTier * 0.15 + Math.random() * 0.5 + (fake ? 0 : 1.0);
+  const S0 = -1.5 * SP;
+  const PEAK = 26; // units per second at full speed
+  const ratio = 1 + (k / 2) * (T0 / T1);
+  const guess = ((PEAK * T1) / k) * ratio;
+  const H = Math.max(10, Math.round((S0 + guess) / SP) + (fake ? 1 : 0));
+  const Sa = (fake ? H - 1 : H) * SP;
+  const d1 = (Sa - S0) / ratio;
+  const d0 = Sa - S0 - d1;
+  const N = H + Math.ceil(WINDOW / SP) + 2;
 
-  const path = [];
-  let t = 0;
-  for (let k = 0; k <= K; k++) {
-    const u = k / K;
-    let dwell;
-    if (u < 0.2) dwell = THREE.MathUtils.lerp(0.2, 0.07, u / 0.2);
-    else if (u < 0.5) dwell = 0.07;
-    else dwell = 0.07 + 0.55 * Math.pow((u - 0.5) / 0.5, 2.4);
-    // Near miss: the light lingers on the card before the hero, as if it might stop
-    if (k === K - 1) dwell += 0.5 + heroTier * 0.05;
-    path.push({ i: at(k), t, dwell });
-    t += dwell;
-  }
-  return { path, end: path[K].t, nearMiss: path[K - 1].i };
-}
-
-/**
- * A line of mixed rarities. Gold and Purple are always present so the light
- * passing over them makes you hold your breath, whatever you actually pulled.
- */
-function buildLine(heroTier) {
-  const heroIndex = Math.floor(Math.random() * LINE_N);
-  const others = [5, 4];
-  while (others.length < LINE_N - 1) others.push(fillerTier());
-  shuffle(others);
-  const tiers = [...others];
-  tiers.splice(heroIndex, 0, heroTier);
-
-  const chase = buildChase(heroIndex, heroTier);
-
-  // Stage the near miss: for a modest pull, the light lingers on a rare card
-  // and ticks past it; for a rare pull, it lingers on a common one first.
-  const nm = chase.nearMiss;
-  const want = heroTier <= 3 ? (Math.random() < 0.65 ? 5 : 4) : 0;
-  const swapWith = tiers.findIndex((t, i) => t === want && i !== heroIndex && i !== nm);
-  if (swapWith >= 0) [tiers[nm], tiers[swapWith]] = [tiers[swapWith], tiers[nm]];
-  else if (heroTier > 3) tiers[nm] = 0;
-
-  return { tiers, heroIndex, ...chase };
+  const seq = Array.from({ length: N }, () => streamFiller());
+  // Big cards fly through while it's slowing: "was that it?"
+  seq[H - randInt(3, 6)] = 5;
+  seq[H - randInt(7, 10)] = 4;
+  seq[H] = heroTier;
+  if (fake) seq[H - 1] = heroTier <= 3 ? (Math.random() < 0.65 ? 5 : 4) : randInt(0, 1);
+  else if (heroTier <= 3 && Math.random() < 0.7) seq[H + 1] = Math.random() < 0.6 ? 5 : 4; // the next one was huge
+  return { seq, H, fake, k, T0, T1, S0, d0, Sa };
 }
 
 function setupRun() {
   const heroTier = pickTier();
-  plan = buildLine(heroTier);
-  cards = plan.tiers.map((t, i) => {
+  plan = buildStream(heroTier);
+  cards = plan.seq.map((t, j) => {
     const c = createCard(t, tx);
-    c.position.set(0, -0.25, -0.03 - i * 0.004);
+    c.position.set(0, -0.25, -0.03 - Math.min(j, 16) * 0.004);
     c.visible = false; // hidden inside the pack until it's ripped
+    Object.assign(c.userData, { sink: 0, fade: 1, free: false, gone: false });
     scene.add(c);
     return c;
   });
-  hero = cards[plan.heroIndex];
-  // A pool of light on the floor under each card, driven by how lit it is
-  cards.forEach((c, i) => {
-    const p = lineupPos(i);
-    const pool = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.2, 3.2),
-      new THREE.MeshBasicMaterial({ map: glowTex, color: c.userData.color, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
-    );
-    pool.rotation.x = -Math.PI / 2;
-    pool.position.set(p.x, FLOOR_Y + 0.012, p.z);
-    scene.add(pool);
-    c.userData.pool = pool;
-  });
-  banks = cards.map((c, i) => {
-    const p = lineupPos(i);
-    const top = CARD_H / 2 + 1.35;
-    const b = createBank(TIERS[c.userData.tierIndex].color, top - FLOOR_Y + 0.6, 1.75);
-    b.position.set(p.x, top, p.z);
-    b.rotation.y = lineupRot(i);
-    b.visible = false;
-    scene.add(b);
-    return b;
-  });
+  hero = cards[plan.H];
 }
 
 function teardownRun() {
   master?.kill();
   gsap.globalTimeline.getChildren().forEach((t) => t.kill());
   cards.forEach((c) => {
-    scene.remove(c, c.userData.pool);
-    c.userData.pool.geometry.dispose();
-    c.userData.pool.material.dispose();
+    scene.remove(c);
     disposeCard(c);
   });
-  banks.forEach((b) => { scene.remove(b); disposeBank(b); });
   cards = [];
-  banks = [];
   hero = null;
   sparks.clear();
+  runway.reset();
+  Object.assign(stream, { on: false, S: 0, prevS: 0, v: 0, spd: 0, idx: 0, near: 0, lock: false });
+  stream.gateColor.set('#ffffff');
 }
 
 function toIdle() {
   teardownRun();
   resetPack(pack);
   setupRun();
-  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, pools: 1, fov: 35, follow: 0, orbit: 0, runway: 0 });
+  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032 });
   view.pos.set(...VIEWS.idle.pos);
   view.target.set(...VIEWS.idle.target);
+  gate.visible = false;
+  gate.rotation.y = 0;
   burst.intensity = 0;
   $('result').classList.add('hidden');
   $('hint').classList.remove('hidden');
@@ -513,16 +571,19 @@ function completeRip() {
 function playReveal() {
   const tl = gsap.timeline({ delay: 0.35 });
   master = tl;
-  const n = cards.length;
   const heroTier = hero.userData.tierIndex;
   const heroColor = TIERS[heroTier].color;
   const u = pack.userData;
+  const { H, S0 } = plan;
+  const sAt = (j) => j * SP - S0;
+  const dealt = cards.filter((c, j) => sAt(j) < WINDOW);
+  const ref = streamCamRef();
 
   // 1. Cards rise out of the pack; pack drops away
   tl.addLabel('rise');
-  tl.add(() => cards.forEach((c) => (c.visible = true)), 'rise');
-  cards.forEach((c, i) => {
-    tl.to(c.position, { y: 3.4 + i * 0.02, duration: 0.9, ease: 'power3.inOut' }, 'rise');
+  tl.add(() => dealt.forEach((c) => (c.visible = true)), 'rise');
+  dealt.forEach((c, j) => {
+    tl.to(c.position, { y: 3.4 + Math.min(j, 16) * 0.02, duration: 0.9, ease: 'power3.inOut' }, 'rise');
   });
   tl.add(() => { u.mat.transparent = true; }, 'rise+=0.3');
   tl.to(pack.position, { y: -5, duration: 0.9, ease: 'power3.in' }, 'rise+=0.3');
@@ -533,138 +594,97 @@ function playReveal() {
   tl.addLabel('dark', 'rise+=0.75');
   tl.to(world, { hemi: 0.1, flash: 0, duration: 0.25, ease: 'power1.in' }, 'dark');
 
-  // 3. Cards file into a single line, in the dark
+  // 3. The deal: the stack shoots out, card after card, into a line that
+  //    curves away into the dark. The camera drops down beside the gate.
   tl.addLabel('line', 'dark+=0.2');
-  cards.forEach((c, i) => {
-    const p = lineupPos(i);
-    tl.to(c.position, { x: p.x, y: p.y, z: p.z, duration: 1.1, ease: 'power3.inOut' }, `line+=${(n - 1 - i) * 0.05}`);
-    tl.to(c.rotation, { y: lineupRot(i), duration: 1.1, ease: 'power3.inOut' }, `line+=${(n - 1 - i) * 0.05}`);
+  const STAG = 0.035;
+  dealt.forEach((c, j) => {
+    const p = trackAt(sAt(j));
+    const yaw = Math.atan2(ref.x - p.x, ref.z - p.z);
+    tl.to(c.position, { x: p.x, y: p.y, z: p.z, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
+    tl.to(c.rotation, { y: yaw, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
+    tl.to(c.userData, { lit: DIM, duration: 0.5 }, `line+=${j * STAG + 0.4}`);
   });
-  // Swing down to a low wide-angle shot from the front of the line
-  const mid = lineupPos(2.2).add(new THREE.Vector3(0, 0.2, 0));
-  tl.to(view.pos, { x: CAM_BASE.x, y: CAM_BASE.y, z: CAM_BASE.z, duration: 1.5, ease: 'power2.inOut' }, 'line');
-  tl.to(view.target, { x: mid.x, y: mid.y, z: mid.z, duration: 1.5, ease: 'power2.inOut' }, 'line');
-  tl.to(world, { fov: 54, runway: 1, duration: 1.5, ease: 'power2.inOut' }, 'line');
-  // Once in place, cards start floating and reacting to the light
-  tl.add(() => cards.forEach((c, i) => {
-    c.userData.react = true;
-    c.userData.base = lineupPos(i);
-    c.userData.baseRot = lineupRot(i);
-    c.userData.phase = i * 0.9;
-    c.userData.toCam = toCamera(lineupPos(i));
-    c.userData.e = 0;
-  }), 'line+=1.3');
+  tl.to(world, { follow: 1, fov: 48, runway: 1, fog: 0.016, duration: 1.6, ease: 'power2.inOut' }, 'line');
+  // The gate snaps on
+  tl.add(() => {
+    gate.visible = true;
+    gate.rotation.y = Math.atan2(ref.x, ref.z);
+    haptic(12);
+  }, 'line+=0.9');
+  tl.to(world, { gate: 1, bankSpot: 1, glow: 0.35, duration: 0.15 }, 'line+=0.9');
 
-  // 4. The chase: one light hunts along the line, fast then slowing.
-  //    Any card could be the one until it stops.
-  const C0 = 1.6; // seconds after 'line'
-  const path = plan.path;
-  const K = path.length - 1;
-  const h = plan.heroIndex;
-  tl.set(world, { bankSpot: 1 }, `line+=${C0}`);
-  // House lights at 10%: you can just make out every card's colour
-  cards.forEach((c) => tl.to(c.userData, { lit: DIM, duration: 0.6 }, 'line+=0.9'));
-
-  // Camera hands over to the light-follow rig, drifting in an arc the whole time
-  tl.add(() => chaseCam.snap(lineupPos(path[0].i)), `line+=${C0 - 0.4}`);
-  tl.to(world, { follow: 1, duration: 0.6, ease: 'power2.inOut' }, `line+=${C0 - 0.4}`);
-  tl.fromTo(world, { orbit: -0.22 }, { orbit: 0.28, duration: plan.end + 0.6, ease: 'sine.inOut' }, `line+=${C0 - 0.4}`);
-
-  path.forEach((s, k) => {
-    const c = cards[s.i];
-    const b = banks[s.i];
-    const p = lineupPos(s.i);
-    const T = C0 + s.t;
-    const tier = c.userData.tierIndex;
-
-    tl.set(b.userData, { level: 1 }, `line+=${T}`);
-    tl.set(c.userData, { lit: 1 }, `line+=${T}`);
-    tl.add(() => {
-      bankSpot.color.set(TIERS[tier].color);
-      bankSpot.position.set(p.x, CARD_H / 2 + 1.3, p.z + 0.6);
-      bankTarget.position.copy(p);
-      chaseCam.aim(p, TIERS[tier].color);
-      haptic(s.dwell > 0.25 ? 10 : 3);
-    }, `line+=${T}`);
-
-    if (k === K) return; // the one it lands on stays lit
-
-    // Fade before this bank is visited again, so tweens never fight
-    const next = path.slice(k + 1).find((q) => q.i === s.i);
-    const room = next ? (next.t - s.t) * 0.9 : 1;
-
-    if (k === K - 1) {
-      // Near miss: the light lingers and flickers as if deciding…
-      tl.to(b.userData, { level: 0.35, duration: 0.05 }, `line+=${T + s.dwell * 0.45}`);
-      tl.to(b.userData, { level: 1, duration: 0.05 }, `line+=${T + s.dwell * 0.52}`);
-      tl.to(b.userData, { level: 0.5, duration: 0.04 }, `line+=${T + s.dwell * 0.7}`);
-      tl.to(b.userData, { level: 1, duration: 0.04 }, `line+=${T + s.dwell * 0.75}`);
-      // …then ticks past
-      tl.to(b.userData, { level: 0, duration: 0.25, ease: 'power2.in' }, `line+=${T + s.dwell * 0.92}`);
-      tl.to(c.userData, { lit: DIM, duration: 0.25, ease: 'power2.in' }, `line+=${T + s.dwell * 0.92}`);
-      return;
-    }
-
-    const total = Math.min(Math.max(0.14, s.dwell * 1.6), room);
-    tl.to(b.userData, { level: 0, duration: total * 0.65, ease: 'power2.in' }, `line+=${T + total * 0.35}`);
-    tl.to(c.userData, { lit: DIM, duration: total * 0.65, ease: 'power2.in' }, `line+=${T + total * 0.35}`);
-  });
+  // 4. The stream: fast, then slowing until one card stops in the light
+  const go = (dealt.length - 1) * STAG + 0.95;
+  tl.addLabel('go', `line+=${go}`);
+  tl.add(() => Object.assign(stream, { on: true, S: S0, prevS: S0, v: 0, idx: Math.round(S0 / SP) }), 'go');
+  tl.to(stream, { S: S0 + plan.d0, duration: plan.T0, ease: 'power2.in' }, 'go');
+  tl.to(stream, { S: plan.Sa, duration: plan.T1, ease: plan.fake ? 'power3.out' : 'power4.out' }, `go+=${plan.T0}`);
+  let end;
+  if (plan.fake) {
+    // Looks like it stopped on this one… the light stutters… it slips to the next
+    end = plan.T0 + plan.T1 * 0.9;
+    const hold = 0.55 + heroTier * 0.06;
+    tl.to(world, { gateFlick: 0.35, duration: 0.05 }, `go+=${end + hold * 0.35}`);
+    tl.to(world, { gateFlick: 1, duration: 0.05 }, `go+=${end + hold * 0.45}`);
+    tl.to(world, { gateFlick: 0.5, duration: 0.04 }, `go+=${end + hold * 0.7}`);
+    tl.to(world, { gateFlick: 1, duration: 0.04 }, `go+=${end + hold * 0.78}`);
+    end += hold;
+    tl.to(stream, { S: (H + 0.12) * SP, duration: 0.75, ease: 'power2.inOut', overwrite: 'auto' }, `go+=${end}`);
+    tl.to(stream, { S: H * SP, duration: 0.3, ease: 'power2.out' }, `go+=${end + 0.75}`);
+    end += 1.05;
+  } else {
+    // power4.out leaves a long crawl; call it once it has visibly settled
+    end = plan.T0 + plan.T1 * 0.86;
+  }
+  tl.to(world, { push: 1, duration: end, ease: 'power2.in' }, 'go');
 
   // 5. Stop: lock in, then clear the stage
   const big = heroTier >= 3;
-  tl.addLabel('stop', `line+=${C0 + plan.end}`);
+  const toCam = ref.clone().setY(0).normalize();
+  tl.addLabel('stop', `go+=${end}`);
   tl.add(() => {
-    const o = lineupPos(h).add(new THREE.Vector3(0, 0, 0.3));
+    stream.lock = true;
+    stream.gateColor.set(heroColor);
+    hero.userData.free = true;
+    const o = new THREE.Vector3(0, 0, 0.3);
     haptic(heroTier >= 4 ? [30, 40, 60] : 25);
     sparks.emit(o, 30 + heroTier * 45, { speed: 2.4 + heroTier * 0.5, spread: 2.2, up: 2, color: heroColor, size: 1.2, life: 1.3 });
     if (heroTier >= 2) sparks.emit(o, 40, { speed: 2.4, spread: 2, up: 2, color: '#ffffff', size: 0.9, life: 1 });
-  }, 'stop');
-  tl.set(banks[h].userData, { boost: 1.5 }, 'stop');
-  tl.to(world, { bloom: big ? 1.1 : 0.7, whiteout: big ? 0.22 : 0.08, shake: heroTier >= 4 ? 0.1 : 0.02, duration: 0.06 }, 'stop');
-  tl.to(world, { bloom: 0.32, whiteout: 0, shake: 0, duration: 0.8, ease: 'power2.out' }, 'stop+=0.08');
-
-  // Chosen card jumps out of the line toward you; camera locks onto it
-  const hp = lineupPos(h);
-  const out = hp.clone().add(toCamera(hp).multiplyScalar(1.4)).add(new THREE.Vector3(0, 0.9, 0));
-  const focusT = out.clone().add(new THREE.Vector3(0, -0.2, 0));
-  const focusP = out.clone().add(toCamera(hp).multiplyScalar(5.2)).add(new THREE.Vector3(0, 0.7, 0));
-  tl.add(() => {
-    hero.userData.react = false;
-    view.pos.copy(chaseCam.pos);
-    view.target.copy(chaseCam.target);
+    // Hand the camera back to the tweened path without a jump
+    const k = Math.sqrt(fitScale()) / fitScale();
+    view.target.copy(streamCam.target);
+    view.pos.copy(streamCam.pos).sub(streamCam.target).multiplyScalar(k).add(streamCam.target);
     world.follow = 0;
   }, 'stop');
+  tl.to(world, { gateBoost: 1.5, bloom: big ? 1.1 : 0.7, whiteout: big ? 0.22 : 0.08, shake: heroTier >= 4 ? 0.1 : 0.02, duration: 0.06 }, 'stop');
+  tl.to(world, { bloom: 0.32, whiteout: 0, shake: 0, duration: 0.8, ease: 'power2.out' }, 'stop+=0.08');
+
+  // Chosen card jumps out toward you; camera locks onto it
+  const out = toCam.clone().multiplyScalar(1.4).add(new THREE.Vector3(0, 0.9, 0));
+  const focusT = out.clone().add(new THREE.Vector3(0, -0.2, 0));
+  const focusP = out.clone().addScaledVector(toCam, 5.2).add(new THREE.Vector3(0, 0.7, 0));
   tl.to(hero.position, { x: out.x, y: out.y, z: out.z, duration: 0.5, ease: 'back.out(1.6)' }, 'stop+=0.05');
-  tl.to(hero.rotation, { x: 0, z: 0, y: lineupRot(h) + 0.1, duration: 0.45, ease: 'power2.out' }, 'stop+=0.05');
+  tl.to(hero.rotation, { x: 0, z: 0, y: Math.atan2(ref.x, ref.z) + 0.1, duration: 0.45, ease: 'power2.out' }, 'stop+=0.05');
+  tl.to(hero.userData, { lit: 1, duration: 0.1 }, 'stop');
   tl.to(view.pos, { x: focusP.x, y: focusP.y, z: focusP.z, duration: 0.9, ease: 'power3.out' }, 'stop');
   tl.to(view.target, { x: focusT.x, y: focusT.y, z: focusT.z, duration: 0.9, ease: 'power3.out' }, 'stop');
-  tl.to(world, { runway: 0, duration: 0.8 }, 'stop+=0.5');
+  tl.to(world, { runway: 0, duration: 0.8 }, 'stop+=0.6');
 
   // Everyone else sinks into the dark
-  cards.forEach((c, i) => {
-    if (i === h) return;
-    const d = Math.abs(i - h) * 0.05;
-    tl.add(() => (c.userData.react = false), `stop+=${0.9 + d}`);
-    tl.to(c.position, { y: -5, duration: 0.7, ease: 'power2.in' }, `stop+=${0.9 + d}`);
-    tl.to(c.userData, { lit: 0, duration: 0.3 }, `stop+=${0.6 + d}`);
-    tl.set(c, { visible: false }, `stop+=${1.65 + d}`);
+  cards.forEach((c, j) => {
+    if (j === H) return;
+    const d = Math.min(Math.abs(j - H), 10) * 0.04;
+    tl.to(c.userData, { fade: 0, duration: 0.3 }, `stop+=${0.7 + d}`);
+    tl.to(c.userData, { sink: -5, duration: 0.7, ease: 'power2.in' }, `stop+=${0.9 + d}`);
+    tl.set(c.userData, { gone: true }, `stop+=${1.65 + d}`);
   });
 
-  // 6. Hero takes centre stage and spins
+  // 6. Hero takes centre stage (the gate) and spins
   tl.addLabel('center', 'stop+=1.3');
-  const top = CARD_H / 2 + 1.35;
-  tl.set(banks[h], { visible: true }, 'center');
-  tl.to(world, { fov: 35, duration: 1.5, ease: 'power3.inOut' }, 'center');
-  tl.set(banks[h].position, { x: 0, z: 0.2 }, 'center');
-  tl.to(world, { pools: 0, duration: 0.5 }, 'center');
-  tl.to(banks[h].rotation, { y: 0, duration: 1.2, ease: 'power3.inOut' }, 'center');
-  tl.to(bankSpot.position, { x: 0, y: top - 0.05, z: 1.2, duration: 1.2, ease: 'power3.inOut' }, 'center');
-  tl.to(bankTarget.position, { x: 0, y: 0, z: 0, duration: 1.2, ease: 'power3.inOut' }, 'center');
-  tl.add(() => {
-    floorGlow.material.color.set(heroColor);
-    floorGlow.position.set(0, FLOOR_Y + 0.01, 0);
-  }, 'center');
-  tl.to(world, { glow: 0.4, flash: 0.55, hemi: 0.12, bankSpot: 0.55, duration: 1 }, 'center+=0.3');
+  tl.to(world, { fov: 35, fog: 0.032, duration: 1.5, ease: 'power3.inOut' }, 'center');
+  tl.to(gate.rotation, { y: 0, duration: 1.2, ease: 'power3.inOut' }, 'center');
+  tl.to(world, { glow: 0.4, flash: 0.55, hemi: 0.12, bankSpot: 0.55, gateBoost: 1, duration: 1 }, 'center+=0.3');
   tl.to(hero.userData, { lit: 0.6, duration: 1.2 }, 'center+=0.3');
   tl.to(view.pos, { x: VIEWS.hero.pos[0], y: VIEWS.hero.pos[1], z: VIEWS.hero.pos[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
   tl.to(view.target, { x: VIEWS.hero.target[0], y: VIEWS.hero.target[1], z: VIEWS.hero.target[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
@@ -699,10 +719,6 @@ const shakeOff = new THREE.Vector3();
 const camPos = new THREE.Vector3();
 const camTarget = new THREE.Vector3();
 
-function fitScale() {
-  return Math.max(1, 0.68 / camera.aspect);
-}
-
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
@@ -729,6 +745,19 @@ function frame() {
     hero.rotation.x = THREE.MathUtils.lerp(hero.rotation.x, -pointer.y * 0.28, 0.1);
   }
 
+  if (stream.on) updateStream(dt, t);
+  cards.forEach((c) => setCardLit(c, c.userData.lit, 1));
+
+  // The gate: brightens as each card centres in it, tinted to match
+  const near = stream.on && !stream.lock ? stream.near : 1;
+  gate.userData.color.copy(stream.gateColor);
+  gate.userData.coneMat.uniforms.uColor.value.copy(stream.gateColor);
+  setBank(gate, world.gate * (0.5 + 0.5 * near) * world.gateFlick, world.gateBoost);
+  bankSpot.color.copy(stream.gateColor);
+  bankSpot.intensity = world.bankSpot * 55 * (0.4 + 0.6 * near) * world.gateFlick;
+  floorGlow.material.color.copy(stream.gateColor);
+  floorGlow.material.opacity = world.glow * (0.5 + 0.5 * near);
+
   // Flashlight follows the finger
   flash.position.set(pointer.x * 3.5, 1.2 + pointer.y * 2.5, 6.5);
   flashTarget.position.set(pointer.x * 0.4, pointer.y * 0.3, 0);
@@ -736,41 +765,26 @@ function frame() {
   hemi.intensity = world.hemi;
   rim.intensity = 0.4 + world.hemi * 1.5;
   key.intensity = world.flash * 1.4;
-  bankSpot.intensity = world.bankSpot * 55;
   bloom.strength = world.bloom;
-  floorGlow.material.opacity = world.glow;
-
-  cards.forEach((c) => {
-    const ud = c.userData;
-    if (ud.react) {
-      // Float in place; hop up and lean toward you when the light hits
-      const e = THREE.MathUtils.clamp((ud.lit - DIM) / (1 - DIM), 0, 1);
-      ud.e += (e - ud.e) * (1 - Math.exp(-dt * 14));
-      c.position.copy(ud.base).addScaledVector(ud.toCam, ud.e * 0.4);
-      c.position.y += Math.sin(t * 1.5 + ud.phase) * 0.07 + ud.e * 0.55;
-      c.rotation.set(-ud.e * 0.16, ud.baseRot + Math.sin(t * 0.8 + ud.phase) * 0.05, Math.sin(t * 1.1 + ud.phase) * 0.03);
-    }
-    setCardLit(c, c.userData.lit, 1);
-    c.userData.pool.material.opacity = Math.max(0, c.userData.lit - DIM) * 0.6 * world.pools;
-  });
-  banks.forEach((b) => setBank(b, b.userData.level, b.userData.boost ?? 1));
+  scene.fog.density = world.fog;
 
   sparks.update(dt);
-  runway.update();
+  runway.update(dt);
 
-  // Camera: tweened path, blended with the light-follow rig during the chase
-  if (Math.abs(camera.fov - world.fov) > 1e-3) {
-    camera.fov = world.fov;
+  // Camera: tweened path, blended with the stream camera; FOV kicks wider with speed
+  const fov = world.fov + stream.spd * 12 * world.follow;
+  if (Math.abs(camera.fov - fov) > 1e-3) {
+    camera.fov = fov;
     camera.updateProjectionMatrix();
   }
   camPos.copy(view.pos);
   camTarget.copy(view.target);
   if (world.follow > 0) {
-    chaseCam.update(dt, t);
-    camPos.lerp(chaseCam.pos, world.follow);
-    camTarget.lerp(chaseCam.target, world.follow);
+    streamCam.update(dt, t);
+    camPos.lerp(streamCam.pos, world.follow);
+    camTarget.lerp(streamCam.target, world.follow);
   }
-  // Portrait screens pull back to fit; less so during the chase to keep perspective
+  // Portrait screens pull back to fit; less so in the stream to keep perspective
   const s = THREE.MathUtils.lerp(fitScale(), Math.sqrt(fitScale()), world.follow);
   camera.position.copy(camPos).sub(camTarget).multiplyScalar(s).add(camTarget);
   if (world.shake > 0) {
@@ -814,4 +828,12 @@ if (qp) {
   const i = TIERS.findIndex((t) => t.id === qp);
   if (i >= 0) $('force-tier').value = String(i);
 }
-window.__dbg = { get master() { return master; }, open: () => { rip.dir = 1; state = "ripping"; completeRip(); }, get state() { return state; }, world, scene, get pack() { return pack; }, get cards() { return cards; }, renderer, bloom, view };
+window.__dbg = {
+  get master() { return master; },
+  open: () => { rip.dir = 1; state = 'ripping'; completeRip(); },
+  get state() { return state; },
+  get plan() { return plan; },
+  get cards() { return cards; },
+  get pack() { return pack; },
+  stream, world, scene, renderer, bloom, view,
+};
