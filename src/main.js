@@ -491,7 +491,7 @@ function packScreenWidth() {
 }
 
 // Audio can only start inside a user gesture
-addEventListener('pointerdown', unlock);
+['pointerdown', 'touchend', 'click', 'keydown'].forEach((e) => addEventListener(e, unlock, { passive: true }));
 
 canvas.addEventListener('pointerdown', (e) => {
   if (state !== 'idle') return;
@@ -719,6 +719,8 @@ function playReveal() {
     const el = $('result-tier');
     el.textContent = `${t.label} · ${t.id}`;
     el.style.color = t.color;
+    $('result-name').textContent = t.front?.name ?? 'Placeholder Card';
+    $('result-detail').textContent = t.front?.detail ?? '';
     $('result').classList.remove('hidden');
     state = 'done';
   }, 'flip+=0.6');

@@ -72,10 +72,11 @@ export function createCard(tierIndex, tx) {
 
   const front = new THREE.MeshPhysicalMaterial({
     map: tx.fronts[tierIndex],
-    roughness: 0.35,
-    metalness: 0.1,
-    clearcoat: 1,
-    clearcoatRoughness: 0.08,
+    // Satin, like a card behind a slab: a broad sheen, no hot spot over the photo
+    roughness: 0.6,
+    metalness: 0,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.4,
     emissive: 0xffffff,
     emissiveMap: tx.fronts[tierIndex],
     emissiveIntensity: 0,

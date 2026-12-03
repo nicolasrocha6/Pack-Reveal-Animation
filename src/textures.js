@@ -1,13 +1,20 @@
 import * as THREE from 'three';
 
 // Rarity ladder, lowest to rarest. Names are placeholders.
+// front: the card you can pull at that tier (shown on the reveal)
 export const TIERS = [
-  { id: 'chrome', label: 'Common', color: '#d7dde6', file: 'card-chrome.png', weight: 40 },
-  { id: 'green', label: 'Uncommon', color: '#3dff2b', file: 'card-green.png', weight: 25 },
-  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 15 },
-  { id: 'orange', label: 'Epic', color: '#ff6a10', file: 'card-orange.png', weight: 10 },
-  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 7 },
-  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 3 },
+  { id: 'chrome', label: 'Common', color: '#d7dde6', file: 'card-chrome.png', weight: 40,
+    front: { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · PSA 9' } },
+  { id: 'green', label: 'Uncommon', color: '#3dff2b', file: 'card-green.png', weight: 25,
+    front: { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9' } },
+  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 15,
+    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
+  { id: 'orange', label: 'Epic', color: '#ff6a10', file: 'card-orange.png', weight: 10,
+    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
+  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 7,
+    front: { file: 'fronts/kobe.jpg', name: 'Kobe Bryant Auto Patch /15', detail: '2003-04 UD Exquisite · PSA 8' } },
+  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 3,
+    front: { file: 'fronts/mantle.jpg', name: 'Mickey Mantle #311', detail: '1952 Topps · SGC 9' } },
 ];
 
 export const ART_W = 1065;
@@ -56,6 +63,15 @@ function buildCardORM(maskImg) {
   }
   ctx.putImageData(d, 0, 0);
   return tex(c, false);
+}
+
+/** A photo of the real card, cover-fitted to the card's proportions. */
+function buildPhotoFront(img) {
+  const [c, ctx] = canvas(ART_W, ART_H);
+  const k = Math.max(ART_W / img.width, ART_H / img.height);
+  const w = img.width * k, h = img.height * k;
+  ctx.drawImage(img, (ART_W - w) / 2, (ART_H - h) / 2, w, h);
+  return tex(c, true);
 }
 
 export function buildFront(tier) {
@@ -243,10 +259,14 @@ const rnd = (a) => (Math.random() - 0.5) * a;
 
 export async function loadAll() {
   const loader = new THREE.TextureLoader();
-  const [maskImg, ...arts] = await Promise.all([
+  const fileSet = [...new Set(TIERS.map((t) => t.front?.file).filter(Boolean))];
+  const [maskImg, frontImgs, ...arts] = await Promise.all([
     loadImage('/assets/foil-mask.png'),
+    Promise.all(fileSet.map((f) => loadImage('/assets/' + f))),
     ...TIERS.map((t) => loader.loadAsync('/assets/' + t.file)),
   ]);
+  // One texture per photo, shared by tiers that use the same card
+  const photoTex = new Map(fileSet.map((f, i) => [f, buildPhotoFront(frontImgs[i])]));
   arts.forEach((t) => {
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = 8;
@@ -254,7 +274,7 @@ export async function loadAll() {
   return {
     arts,
     cardORM: buildCardORM(maskImg),
-    fronts: TIERS.map(buildFront),
+    fronts: TIERS.map((t) => (t.front ? photoTex.get(t.front.file) : buildFront(t))),
     pack: buildPackTextures(maskImg),
     crinkle: buildCrinkle(),
   };

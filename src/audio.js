@@ -18,10 +18,28 @@ export function setMuted(m) {
   if (master) master.gain.setTargetAtTime(m ? 0 : 0.9, ctx.currentTime, 0.05);
 }
 
-/** Must run inside a user gesture (browsers block audio until then). */
+let primed = false;
+
+/**
+ * Must run inside a user gesture (browsers block audio until then).
+ * Called on pointerdown, touchend and click: iOS only accepts some of them.
+ */
 export function unlock() {
+  // iOS 16.4+: play like media, so the ringer's silent switch doesn't mute us
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
+  } catch {}
   if (!ctx) init();
-  if (ctx.state === 'suspended') ctx.resume();
+  // 'suspended' before the first gesture, 'interrupted' after a call or switching apps
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  // iOS only fully wakes the output when something actually plays inside the gesture
+  if (!primed) {
+    const b = ctx.createBufferSource();
+    b.buffer = ctx.createBuffer(1, 1, 22050);
+    b.connect(ctx.destination);
+    b.start(0);
+    primed = true;
+  }
 }
 
 function init() {
@@ -185,7 +203,12 @@ const music = { on: false, nodes: [], timer: null, next: 0, beat: 0, spd: 0 };
 const PAD = [33, 45, 48, 52];
 
 export function startMusic() {
-  if (!ready() || music.on) return;
+  if (!ctx || music.on) return;
+  // The context may still be waking up from the tap: start as soon as it is
+  if (ctx.state !== 'running') {
+    ctx.resume().then(() => ctx.state === 'running' && startMusic()).catch(() => {});
+    return;
+  }
   music.on = true;
   const t = ctx.currentTime;
 
