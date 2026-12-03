@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { PACK_CRIMP, PACK_TEAR } from './textures.js';
+import { PACK_CRIMP, PACK_TEAR, PACK_TEX_W, PACK_TEX_H } from './textures.js';
 
-export const PACK_W = 2.55;
-export const PACK_H = PACK_W * (1480 / 1024);
+export const PACK_W = 2.4;
+export const PACK_H = PACK_W * (PACK_TEX_H / PACK_TEX_W);
 const BULGE = 0.16;
 export const TEAR_Y = PACK_H / 2 - PACK_TEAR * PACK_H;
 

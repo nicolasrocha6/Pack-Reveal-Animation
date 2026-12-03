@@ -32,11 +32,16 @@ const faceGeo = (() => {
   return g;
 })();
 
-const edgeGeo = new THREE.ExtrudeGeometry(shape, {
-  depth: THICK,
-  bevelEnabled: false,
-  curveSegments: 10,
-}).translate(0, 0, -THICK / 2);
+// Only the rim: the extrusion's own caps would sit a hair under the art and
+// z-fight with it on distant cards, flickering the edge colour through
+const edgeGeo = (() => {
+  const g = new THREE.ExtrudeGeometry(shape, { depth: THICK, bevelEnabled: false, curveSegments: 10 });
+  g.translate(0, 0, -THICK / 2);
+  const side = g.groups.find((gr) => gr.materialIndex === 1);
+  g.clearGroups();
+  g.addGroup(side.start, side.count, 0);
+  return g;
+})();
 
 /**
  * A card is a Group with:
@@ -44,7 +49,9 @@ const edgeGeo = new THREE.ExtrudeGeometry(shape, {
  *   -Z face: card front (revealed by the flip)
  * Materials are per card so each can be lit independently.
  */
-export function createCard(tierIndex, tx) {
+/** `frontFile` picks the photo on the front; by default the tier's first card. */
+export function createCard(tierIndex, tx, frontFile = TIERS[tierIndex].cards[0].file) {
+  const frontTex = tx.fronts.get(frontFile);
   const tier = TIERS[tierIndex];
   const color = new THREE.Color(tier.color);
   const shine = tier.shine ?? 0.5; // premium cards get more foil and reflection
@@ -72,14 +79,14 @@ export function createCard(tierIndex, tx) {
   });
 
   const front = new THREE.MeshPhysicalMaterial({
-    map: tx.fronts[tierIndex],
+    map: frontTex,
     // Satin, like a card behind a slab: a broad sheen, no hot spot over the photo
     roughness: 0.6,
     metalness: 0,
     clearcoat: 0.35,
     clearcoatRoughness: 0.4,
     emissive: 0xffffff,
-    emissiveMap: tx.fronts[tierIndex],
+    emissiveMap: frontTex,
     emissiveIntensity: 0,
     envMap: tx.env,
     envMapIntensity: 0.15,
@@ -109,6 +116,9 @@ export function createCard(tierIndex, tx) {
     color,
     mats: [back, front, edge],
     shine,
+    // Full-strength foil, faded out on cards far from the camera (see setCardDetail)
+    foil: { bump: back.bumpScale, irid: back.iridescence, coat: back.clearcoat },
+    detail: 1,
     // 0 = in the dark, 1 = fully lit by its light bank
     lit: 0,
   };
@@ -127,6 +137,21 @@ export function setCardLit(card, v, envBoost = 1) {
   back.envMapIntensity = env;
   front.envMapIntensity = env;
   edge.envMapIntensity = env;
+}
+
+/**
+ * How much fine surface detail a card shows, 0..1. Foil bumps, iridescence and
+ * clear coat are lovely up close, but on a card that's small on screen they
+ * break up into sparkling noise, so distant cards are drawn as smooth print.
+ */
+export function setCardDetail(card, d) {
+  const ud = card.userData;
+  if (Math.abs(d - ud.detail) < 0.01) return;
+  ud.detail = d;
+  const back = ud.mats[0];
+  back.bumpScale = ud.foil.bump * d * d;
+  back.iridescence = ud.foil.irid * (0.02 + 0.98 * d); // never 0: that would recompile the shader
+  back.clearcoat = ud.foil.coat * (0.3 + 0.7 * d);
 }
 
 export function disposeCard(card) {

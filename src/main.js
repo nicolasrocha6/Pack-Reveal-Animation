@@ -8,9 +8,9 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 import { TIERS, loadAll } from './textures.js';
-import { createCard, setCardLit, disposeCard, CARD_H } from './card.js';
+import { createCard, setCardLit, setCardDetail, disposeCard, CARD_W, CARD_H } from './card.js';
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
-import { createBank, setBank, disposeBank, Sparks, GrainShader } from './fx.js';
+import { createBank, setBank, disposeBank, Sparks, GrainShader, createLightPool } from './fx.js';
 import { buildCounter, playCounter } from './value.js';
 import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState, onAudioState } from './audio.js';
 
@@ -62,12 +62,12 @@ function buildEnvScene() {
   return env;
 }
 
-const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+// Near plane not too close: depth precision on the distant cards depends on it
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.3, 100);
 
 // Camera rig: tween `view`, the loop applies it (with aspect fit + shake)
 const VIEWS = {
   idle: { pos: [0, 0.15, 8.2], target: [0, 0, 0] },
-  hero: { pos: [0, -0.25, 7.0], target: [0, -0.6, 0] },
 };
 const view = {
   pos: new THREE.Vector3(...VIEWS.idle.pos),
@@ -92,8 +92,12 @@ const world = {
   push: 0, // stream camera creeping in
   fog: 0.032,
   tilt: 0, // how much the revealed card follows the pointer
+  layout: 0, // 0 = camera centred, 1 = framed beside / above the result panel
 };
 const packIntro = { y: 0 }; // offset for the pack sliding in
+// Where the revealed card sits on screen, as a projection offset in pixels
+// (blended in by world.layout), so it can share the screen with the result panel
+const stage = { offX: 0, offY: 0 };
 
 // --- Lights ----------------------------------------------------------------
 
@@ -136,28 +140,7 @@ floorTint.rotation.x = -Math.PI / 2;
 floorTint.position.y = FLOOR_Y + 0.002;
 
 // Coloured pool of light under the hero (heartbeat tease)
-const glowTex = (() => {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const x = c.getContext('2d');
-  const g = x.createRadialGradient(128, 128, 0, 128, 128, 128);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 256, 256);
-  return new THREE.CanvasTexture(c);
-})();
-const floorGlow = new THREE.Mesh(
-  new THREE.PlaneGeometry(5, 5),
-  new THREE.MeshBasicMaterial({
-    map: glowTex,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  })
-);
-floorGlow.rotation.x = -Math.PI / 2;
+const floorGlow = createLightPool(5.4);
 floorGlow.position.y = FLOOR_Y + 0.01;
 
 scene.add(mirror, floorTint, floorGlow);
@@ -167,7 +150,13 @@ scene.add(sparks.points);
 
 // --- Post ------------------------------------------------------------------
 
-const composer = new EffectComposer(renderer);
+// Post-processing renders offscreen, where the canvas's own antialiasing doesn't
+// apply: give the buffer its own MSAA so card edges stay clean, not stair-stepped
+const msaa = new THREE.WebGLRenderTarget(innerWidth, innerHeight, {
+  type: THREE.HalfFloatType,
+  samples: devicePixelRatio > 1.5 ? 2 : 4,
+});
+const composer = new EffectComposer(renderer, msaa);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.35, 1.0);
 composer.addPass(bloom);
@@ -194,6 +183,8 @@ const rip = { active: false, dir: 0, progress: 0, x0: 0, t0: 0, lastEmit: 0 };
 
 const SP = 2.4; // spacing between cards along the track
 const DIM = 0.1; // how lit a card out of the light is
+// Cards further up the line sink into the dark, so only the next few read
+const depthFade = (s) => Math.exp(-Math.max(0, s - SP) / 10);
 const WINDOW = 44; // how far up the track cards are drawn
 
 // Downstream (whips off past the camera) → gate at the origin → upstream,
@@ -350,7 +341,7 @@ function updateStream(dt, t) {
   const vRaw = (S - stream.prevS) / Math.max(dt, 1e-3);
   stream.prevS = S;
   stream.v += (vRaw - stream.v) * (1 - Math.exp(-dt * 10));
-  const spd = THREE.MathUtils.clamp(Math.abs(stream.v) / 22, 0, 1);
+  const spd = THREE.MathUtils.clamp(Math.abs(stream.v) / 30, 0, 1);
   stream.spd = spd;
 
   // A tick each time a card crosses the gate
@@ -382,7 +373,7 @@ function updateStream(dt, t) {
       yaw + Math.sin(t * 7 + j * 1.7) * 0.06 * spd,
       Math.sin(t * 9 + j) * 0.05 * spd
     );
-    ud.lit = Math.min(0.85, DIM + (0.8 - DIM) * g + spill) * ud.fade;
+    ud.lit = Math.min(0.85, DIM * depthFade(s) + (0.8 - DIM) * g + spill) * ud.fade;
     // Epic and up throw off glitter, so you can spot them coming in the dark
     const sparkle = [0, 0, 0, 4, 9, 16][ud.tierIndex];
     if (sparkle && s < 30 && Math.random() < sparkle * dt) {
@@ -406,16 +397,22 @@ function rollTier() {
   return 0;
 }
 
-// Pulling the same card twice in a row feels broken, so a repeat is re-rolled
-// once (it can still happen, just much less often)
-let lastTier = -1;
+// Rarity follows the odds exactly (re-rolling repeats would skew them away
+// from commons); pickCard below is what avoids showing the same card twice
 function pickTier() {
   const forced = $('force-tier').value;
   if (forced !== 'random') return +forced;
-  let t = rollTier();
-  if (t === lastTier) t = rollTier();
-  lastTier = t;
-  return t;
+  return rollTier();
+}
+
+// Which card of that rarity you get; avoids repeating the last one when it can
+let lastCard = null;
+function pickCard(tier) {
+  const pool = TIERS[tier].cards;
+  const fresh = pool.filter((c) => c !== lastCard);
+  const card = (fresh.length ? fresh : pool)[Math.floor(Math.random() * (fresh.length || pool.length))];
+  lastCard = card;
+  return card;
 }
 
 /**
@@ -458,9 +455,11 @@ function buildStream(heroTier) {
   const fake = Math.random() < (heroTier >= 4 ? 0.7 : 0.55);
   const k = fake ? 3 : 4; // slowdown ease power + 1
   const T0 = 0.7;
-  const T1 = 3.4 + heroTier * 0.15 + Math.random() * 0.5 + (fake ? 0 : 1.0);
+  // RUN scales both how fast and how long it runs: 1.35 × 1.35 ≈ 1.7× the cards
+  const RUN = 1.35;
+  const T1 = (3.4 + heroTier * 0.15 + Math.random() * 0.5 + (fake ? 0 : 1.0)) * RUN;
   const S0 = -1.5 * SP;
-  const PEAK = 26; // units per second at full speed
+  const PEAK = 26 * RUN; // units per second at full speed
   const ratio = 1 + (k / 2) * (T0 / T1);
   const guess = ((PEAK * T1) / k) * ratio;
   const H = Math.max(10, Math.round((S0 + guess) / SP) + (fake ? 1 : 0));
@@ -482,8 +481,9 @@ function buildStream(heroTier) {
 function setupRun() {
   const heroTier = pickTier();
   plan = buildStream(heroTier);
+  plan.card = pickCard(heroTier);
   cards = plan.seq.map((t, j) => {
-    const c = createCard(t, tx);
+    const c = createCard(t, tx, j === plan.H ? plan.card.file : undefined);
     c.position.set(0, -0.25, -0.03 - Math.min(j, 16) * 0.004);
     c.visible = false; // hidden inside the pack until it's ripped
     Object.assign(c.userData, { sink: 0, fade: 1, free: false, gone: false });
@@ -513,7 +513,7 @@ function toIdle() {
   stopMusic();
   resetPack(pack);
   setupRun();
-  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032, tilt: 0 });
+  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032, tilt: 0, layout: 0 });
   view.pos.set(...VIEWS.idle.pos);
   view.target.set(...VIEWS.idle.target);
   gate.visible = false;
@@ -546,17 +546,60 @@ function openAnother() {
   });
 }
 
-/** The result panel: pieces rise in one after another, then the value counts up. */
-function showResult(tierIndex) {
+/** Put the pulled card's details in the (still hidden) result panel. */
+function fillResult(tierIndex, card) {
   const t = TIERS[tierIndex];
   document.documentElement.style.setProperty('--tier', t.color);
   $('result-tier').textContent = t.label;
-  $('result-name').textContent = t.front?.name ?? 'Placeholder Card';
-  $('result-detail').textContent = t.front?.detail ?? '';
-  const value = t.front?.value ?? 0;
-  const odo = $('odo');
+  $('result-name').textContent = card.name;
+  $('result-detail').textContent = card.detail ?? '';
+  const value = card.value ?? 0;
   $('result-value').style.display = value ? '' : 'none';
-  if (value) buildCounter(odo, value);
+  if (value) buildCounter($('odo'), value);
+}
+
+/**
+ * Frame the revealed card so it's as big as the screen allows without touching
+ * the result panel. Tall screens: the card fills the space above the panel.
+ * Wide screens: the panel moves beside the card and the card uses the height.
+ * Returns the camera for that framing plus the projection offset to apply.
+ */
+const HERO_AT = new THREE.Vector3(0, 0.15, 0.2); // where the card settles
+const HERO_DIR = new THREE.Vector3(0, 0.05, 1).normalize(); // camera looks from here
+function heroFraming() {
+  const W = innerWidth, H = innerHeight;
+  const wide = W / H > 1.2 && W >= 900;
+  document.body.classList.toggle('wide', wide);
+  const r = $('result');
+  const PAD = 1.08; // breathing room for the tilt, float and glow
+  let hpx, cx, cy;
+  if (wide) {
+    const maxH = H - 2 * 64;
+    hpx = Math.min(maxH, (W * 0.38 * CARD_H) / CARD_W) / PAD;
+    const wpx = (hpx * CARD_W) / CARD_H;
+    cx = Math.max(W * 0.3, wpx / 2 + 56);
+    cy = H / 2;
+    r.style.setProperty('--panel-left', `${Math.round(cx + (wpx * PAD) / 2 + 56)}px`);
+  } else {
+    r.style.removeProperty('--panel-left');
+    const top = 64; // clear of the sound button
+    const bottom = r.getBoundingClientRect().top - 20;
+    hpx = Math.min(bottom - top, (W * 0.84 * CARD_H) / CARD_W, H * 0.62) / PAD;
+    cx = W / 2;
+    cy = (top + bottom) / 2;
+  }
+  // Distance that makes the card hpx tall at the hero FOV (35°)
+  const dist = (CARD_H * H) / (2 * Math.tan(THREE.MathUtils.degToRad(35) / 2) * hpx);
+  // The loop scales the camera's offset by fitScale(); undo that here
+  const pos = HERO_AT.clone().addScaledVector(HERO_DIR, dist / fitScale());
+  return { pos, target: HERO_AT.clone(), offX: W / 2 - cx, offY: H / 2 - cy };
+}
+
+/** The result panel: pieces rise in one after another, then the value counts up. */
+function showResult(tierIndex, card) {
+  fillResult(tierIndex, card);
+  const value = card.value ?? 0;
+  const odo = $('odo');
   const r = $('result');
   r.classList.remove('hidden');
   const parts = [...r.children].filter((el) => el.style.display !== 'none');
@@ -699,10 +742,10 @@ function playReveal() {
     const yaw = Math.atan2(ref.x - p.x, ref.z - p.z);
     tl.to(c.position, { x: p.x, y: p.y, z: p.z, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
     tl.to(c.rotation, { y: yaw, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
-    tl.to(c.userData, { lit: DIM, duration: 0.5 }, `line+=${j * STAG + 0.4}`);
+    tl.to(c.userData, { lit: DIM * depthFade(sAt(j)), duration: 0.5 }, `line+=${j * STAG + 0.4}`);
     tl.add(() => sfx.flick(j), `line+=${j * STAG + 0.05}`);
   });
-  tl.to(world, { follow: 1, fov: 48, runway: 1, fog: 0.016, duration: 1.6, ease: 'power2.inOut' }, 'line');
+  tl.to(world, { follow: 1, fov: 48, runway: 1, fog: 0.022, duration: 1.6, ease: 'power2.inOut' }, 'line');
   // The gate snaps on
   tl.add(() => {
     gate.visible = true;
@@ -788,8 +831,13 @@ function playReveal() {
   tl.to(gate.rotation, { y: 0, duration: 1.2, ease: 'power3.inOut' }, 'center');
   tl.to(world, { glow: 0.4, flash: 0.55, hemi: 0.12, bankSpot: 0.55, gateBoost: 1, duration: 1 }, 'center+=0.3');
   tl.to(hero.userData, { lit: 0.6, duration: 1.2 }, 'center+=0.3');
-  tl.to(view.pos, { x: VIEWS.hero.pos[0], y: VIEWS.hero.pos[1], z: VIEWS.hero.pos[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
-  tl.to(view.target, { x: VIEWS.hero.target[0], y: VIEWS.hero.target[1], z: VIEWS.hero.target[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
+  // Fill the panel now (still hidden) so the framing can measure it
+  fillResult(heroTier, plan.card);
+  const frame = heroFraming();
+  Object.assign(stage, { offX: frame.offX, offY: frame.offY });
+  tl.to(view.pos, { x: frame.pos.x, y: frame.pos.y, z: frame.pos.z, duration: 1.5, ease: 'power3.inOut' }, 'center');
+  tl.to(view.target, { x: frame.target.x, y: frame.target.y, z: frame.target.z, duration: 1.5, ease: 'power3.inOut' }, 'center');
+  tl.to(world, { layout: 1, duration: 1.5, ease: 'power3.inOut' }, 'center');
   const rv = REVEAL[heroTier];
   const spinDur = 1.1 + rv.turns * 0.55;
   const finalY = Math.PI * (2 * rv.turns + 1);
@@ -824,7 +872,7 @@ function playReveal() {
   if (heroTier >= 4) tl.to(world, { bloom: 0.32, duration: 1.2 }, 'flip+=0.5');
   tl.add(() => {
     haptic(15);
-    showResult(heroTier);
+    showResult(heroTier, plan.card);
     state = 'done';
   }, 'flip+=0.6');
   // Ease the card into following the pointer, rather than snapping to it
@@ -901,7 +949,11 @@ function frame() {
 
   if (stream.on) updateStream(dt, t);
   setIntensity(stream.on && !stream.lock ? stream.spd : 0);
-  cards.forEach((c) => setCardLit(c, c.userData.lit, 1));
+  cards.forEach((c) => {
+    setCardLit(c, c.userData.lit, 1);
+    // Smooth print far away, full foil within ~10 units of the camera
+    if (c.visible) setCardDetail(c, THREE.MathUtils.clamp((22 - c.position.distanceTo(camera.position)) / 12, 0, 1));
+  });
 
   // The gate: brightens as each card centres in it, tinted to match
   const near = stream.on && !stream.lock ? stream.near : 1;
@@ -910,8 +962,8 @@ function frame() {
   setBank(gate, world.gate * (0.5 + 0.5 * near) * world.gateFlick, world.gateBoost);
   bankSpot.color.copy(stream.gateColor);
   bankSpot.intensity = world.bankSpot * 55 * (0.4 + 0.6 * near) * world.gateFlick;
-  floorGlow.material.color.copy(stream.gateColor);
-  floorGlow.material.opacity = world.glow * (0.5 + 0.5 * near);
+  floorGlow.material.uniforms.uColor.value.copy(stream.gateColor);
+  floorGlow.material.uniforms.uOpacity.value = world.glow * (0.5 + 0.5 * near);
 
   // Flashlight follows the finger
   flash.position.set(pointer.x * 3.5, 1.2 + pointer.y * 2.5, 6.5);
@@ -947,6 +999,11 @@ function frame() {
     camera.position.add(shakeOff);
   }
   camera.lookAt(camTarget);
+  if (world.layout > 0.001) {
+    camera.setViewOffset(innerWidth, innerHeight, stage.offX * world.layout, stage.offY * world.layout, innerWidth, innerHeight);
+  } else if (camera.view?.enabled) {
+    camera.clearViewOffset();
+  }
 
   grain.uniforms.uTime.value = t;
   grain.uniforms.uFlash.value = world.whiteout;
@@ -955,6 +1012,13 @@ function frame() {
 
 function onResize() {
   const w = innerWidth, h = innerHeight;
+  // Re-frame a card that's already on show
+  if (state === 'done') {
+    const f = heroFraming();
+    view.pos.copy(f.pos);
+    view.target.copy(f.target);
+    Object.assign(stage, { offX: f.offX, offY: f.offY });
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);

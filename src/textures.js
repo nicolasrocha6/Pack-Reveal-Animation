@@ -5,27 +5,47 @@ import * as THREE from 'three';
 //   vivid  colour saturation of the back art (1 = as designed)
 //   bright brightness of the back art
 //   shine  foil / iridescence / reflections (0..1)
-//   front  the card you can pull at that rarity (shown on the reveal);
+//   weight pull odds, in percent (they add up to 100)
+//   cards  the cards you can pull at that rarity (one is picked at random);
 //          value is its estimated market value in USD (placeholder figures)
 export const TIERS = [
-  { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.png', weight: 30,
+  { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.png', weight: 60,
     vivid: 0.35, bright: 0.72, shine: 0.1,
-    front: { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · PSA 9', value: 85 } },
-  { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.png', weight: 24,
+    cards: [
+      { file: 'fronts/pikachu.jpg', name: 'Pikachu', detail: '023/128', value: 6.49 },
+      { file: 'fronts/celebi.jpg', name: 'Celebi Amazing Rare', detail: 'Vivid Voltage · 009/185', value: 14.25 },
+      { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · 151/165', value: 22.8 },
+    ] },
+  { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.png', weight: 20,
     vivid: 0.45, bright: 0.7, shine: 0.18,
-    front: { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9', value: 240 } },
-  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 18,
+    cards: [
+      { file: 'fronts/mewtwo.jpg', name: 'Mewtwo', detail: 'Legendary Collection · 29/110 · PSA 9', value: 94.99 },
+      { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9', value: 239.5 },
+    ] },
+  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 10,
     vivid: 0.95, bright: 0.95, shine: 0.45,
-    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9', value: 620 } },
-  { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.png', weight: 14,
+    cards: [
+      { file: 'fronts/groudon.jpg', name: 'Groudon Illustration Rare', detail: 'Delta Reign · 111/105', value: 179.95 },
+      { file: 'fronts/mew-gold.jpg', name: 'Mew ex Gold', detail: '2023 Pokémon 151 · 205/165', value: 318.4 },
+      { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9', value: 618.75 },
+    ] },
+  { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.png', weight: 6,
     vivid: 1.25, bright: 1.08, shine: 0.75,
-    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 10', value: 1850 } },
-  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 9,
+    cards: [
+      { file: 'fronts/zoroark.jpg', name: 'Zoroark SIR', detail: 'White Flare · 143/086 · PSA 10', value: 849.99 },
+      { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 10', value: 1849.5 },
+    ] },
+  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 3,
     vivid: 1.25, bright: 1.0, shine: 0.9,
-    front: { file: 'fronts/kobe.jpg', name: 'Kobe Bryant Auto Patch /15', detail: '2003-04 UD Exquisite · PSA 8', value: 48000 } },
-  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 5,
+    cards: [
+      { file: 'fronts/rayquaza.jpg', name: 'Rayquaza Secret Rare', detail: 'Dragons Exalted · 128/124 · PSA 10', value: 2412.35 },
+      { file: 'fronts/raichu.jpg', name: "Lt. Surge's Raichu 1st Edition", detail: 'Gym Heroes · 28/132 · PSA 10', value: 3587.6 },
+    ] },
+  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 1,
     vivid: 1.15, bright: 0.95, shine: 1,
-    front: { file: 'fronts/mantle.jpg', name: 'Mickey Mantle #311', detail: '1952 Topps · SGC 9', value: 2750000 } },
+    cards: [
+      { file: 'fronts/charizard.jpg', name: 'Charizard 1st Edition Holo', detail: '1999 Base Set · 4/102 · PSA 10', value: 418750 },
+    ] },
 ];
 
 /** Back art graded by rarity: commons washed out and dim, premiums punchy. */
@@ -101,59 +121,6 @@ function buildPhotoFront(img) {
   return tex(c, true);
 }
 
-export function buildFront(tier) {
-  const [c, ctx] = canvas(ART_W, ART_H);
-  const W = ART_W, H = ART_H;
-  const g = ctx.createLinearGradient(0, 0, W, H);
-  g.addColorStop(0, '#16171d');
-  g.addColorStop(1, '#0a0a0e');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-
-  // Tier-coloured frame
-  ctx.strokeStyle = tier.color;
-  ctx.lineWidth = 18;
-  roundRect(ctx, 46, 46, W - 92, H - 92, 40);
-  ctx.stroke();
-
-  // Art window
-  const ag = ctx.createRadialGradient(W / 2, 560, 40, W / 2, 560, 520);
-  ag.addColorStop(0, tier.color + '66');
-  ag.addColorStop(1, '#0d0e13');
-  ctx.fillStyle = ag;
-  roundRect(ctx, 100, 170, W - 200, 820, 24);
-  ctx.fill();
-
-  // Silhouette
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.beginPath();
-  ctx.arc(W / 2, 480, 150, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(W / 2, 960, 330, 300, 0, Math.PI, 0);
-  ctx.fill();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff';
-  ctx.font = '700 92px Museo, "DM Sans Variable", sans-serif';
-  ctx.fillText('PLAYER NAME', W / 2, 1130);
-  ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.font = '600 44px Museo, "DM Sans Variable", sans-serif';
-  ctx.fillText('Placeholder card front', W / 2, 1200);
-
-  // Tier pill
-  ctx.font = '700 46px Museo, "DM Sans Variable", sans-serif';
-  const label = tier.label.toUpperCase();
-  const tw = ctx.measureText(label).width + 80;
-  ctx.fillStyle = tier.color;
-  roundRect(ctx, W / 2 - tw / 2, 1260, tw, 84, 42);
-  ctx.fill();
-  ctx.fillStyle = '#0a0a0e';
-  ctx.fillText(label, W / 2, 1318);
-
-  return tex(c, true);
-}
-
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -166,71 +133,57 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // --- Pack -----------------------------------------------------------------
 
+// Pack wrapper art: 995 × 1580, so the texture keeps that shape
 export const PACK_TEX_W = 1024;
-export const PACK_TEX_H = 1480;
-export const PACK_CRIMP = 0.055; // fraction of height at top/bottom
-export const PACK_TEAR = 0.125; // tear line, fraction from top
+export const PACK_TEX_H = Math.round(1024 * (1580 / 995));
+export const PACK_CRIMP = 0.045; // fraction of height at top/bottom
+export const PACK_TEAR = 0.11; // tear line, fraction from top (above the logo)
 
-function buildPackTextures(maskImg) {
+function buildPackTextures(artImg) {
   const W = PACK_TEX_W, H = PACK_TEX_H;
   const [c, ctx] = canvas(W, H);
   const [m, mtx] = canvas(W, H); // R foil/bump, G rough, B metal
 
-  // Base film: dark gunmetal
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#202127');
-  g.addColorStop(1, '#121318');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-  mtx.fillStyle = 'rgb(0,90,150)';
-  mtx.fillRect(0, 0, W, H);
+  // The printed wrapper
+  ctx.drawImage(artImg, 0, 0, W, H);
 
-  // Card art (the mask doubles as the pack's chrome graphic)
-  const aw = W * 0.8, ah = aw * (ART_H / ART_W);
-  const ax = (W - aw) / 2, ay = H * 0.6 - ah / 2;
-  ctx.save();
-  roundRect(ctx, ax, ay, aw, ah, 50);
-  ctx.clip();
-  ctx.drawImage(maskImg, ax, ay, aw, ah);
-  ctx.restore();
-  // Foil channel from the same art
-  mtx.save();
-  roundRect(mtx, ax, ay, aw, ah, 50);
-  mtx.clip();
-  mtx.globalCompositeOperation = 'lighter';
-  mtx.drawImage(maskImg, ax, ay, aw, ah);
-  mtx.restore();
+  // Foil from the art: bright areas are polished metal film, dark ink is satin
+  const src = ctx.getImageData(0, 0, W, H).data;
+  const orm = mtx.createImageData(W, H);
+  const o = orm.data;
+  for (let i = 0; i < src.length; i += 4) {
+    const l = (src[i] * 0.299 + src[i + 1] * 0.587 + src[i + 2] * 0.114) / 255;
+    const foil = Math.min(1, Math.max(0, (l - 0.35) / 0.5));
+    o[i] = foil * 255;
+    o[i + 1] = (0.55 - 0.35 * foil) * 255; // roughness
+    o[i + 2] = (0.15 + 0.45 * foil) * 255; // metalness
+    o[i + 3] = 255;
+  }
+  mtx.putImageData(orm, 0, 0);
 
-  // Header text
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#f2f3f7';
-  ctx.font = '700 84px Museo, "DM Sans Variable", sans-serif';
-  ctx.letterSpacing = '4px';
-  ctx.fillText('LIGHTS OUT', W / 2, H * 0.215);
-  ctx.fillStyle = 'rgba(255,255,255,0.45)';
-  ctx.font = '300 32px Museo, "DM Sans Variable", sans-serif';
-  ctx.letterSpacing = '6px';
-  ctx.fillText('1 CARD  ·  SERIES 01', W / 2, H * 0.255);
-  ctx.letterSpacing = '0px';
-
-  // Crimped seals: vertical serrations
+  // Crimped seals: the art shows through, pressed into vertical ridges
   const crimp = H * PACK_CRIMP;
   for (const y0 of [0, H - crimp]) {
-    ctx.fillStyle = '#2a2b31';
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
     ctx.fillRect(0, y0, W, crimp);
     mtx.fillStyle = 'rgb(140,60,230)';
     mtx.fillRect(0, y0, W, crimp);
     for (let x = 0; x < W; x += 10) {
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
       ctx.fillRect(x, y0, 4, crimp);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x + 5, y0, 2, crimp);
       mtx.fillStyle = 'rgb(255,40,230)';
       mtx.fillRect(x + 5, y0, 3, crimp);
     }
+    // Seam where the seal meets the pillow
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(0, y0 ? y0 : crimp - 3, W, 3);
   }
 
   // Dashed tear line
   const ty = H * PACK_TEAR;
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
   ctx.setLineDash([18, 12]);
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -290,20 +243,20 @@ const rnd = (a) => (Math.random() - 0.5) * a;
 export async function loadAll() {
   // Canvas text only uses a web font once it has loaded
   await Promise.all(['700 80px Museo', '300 32px Museo'].map((f) => document.fonts.load(f).catch(() => {})));
-  const fileSet = [...new Set(TIERS.map((t) => t.front?.file).filter(Boolean))];
-  const [maskImg, frontImgs, artImgs] = await Promise.all([
+  const fileSet = [...new Set(TIERS.flatMap((t) => t.cards.map((c) => c.file)))];
+  const [maskImg, packImg, frontImgs, artImgs] = await Promise.all([
     loadImage('/assets/foil-mask.png'),
+    loadImage('/assets/pack-pokemon.jpg'),
     Promise.all(fileSet.map((f) => loadImage('/assets/' + f))),
     Promise.all(TIERS.map((t) => loadImage('/assets/' + t.file))),
   ]);
   const arts = artImgs.map((img, i) => buildArt(img, TIERS[i]));
-  // One texture per photo, shared by tiers that use the same card
-  const photoTex = new Map(fileSet.map((f, i) => [f, buildPhotoFront(frontImgs[i])]));
   return {
     arts,
     cardORM: buildCardORM(maskImg),
-    fronts: TIERS.map((t) => (t.front ? photoTex.get(t.front.file) : buildFront(t))),
-    pack: buildPackTextures(maskImg),
+    // One texture per photo, keyed by file (tiers can share a card)
+    fronts: new Map(fileSet.map((f, i) => [f, buildPhotoFront(frontImgs[i])])),
+    pack: buildPackTextures(packImg),
     crinkle: buildCrinkle(),
   };
 }

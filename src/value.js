@@ -5,17 +5,22 @@ import { sfx } from './audio.js';
 // that scrolls, and a digit only turns over while the one to its right rolls
 // past 9 → 0, like an odometer. Fast columns blur; new leading digits slide
 // in as the number grows. Rarer cards count longer and land harder.
+// It counts in cents: columns 0 and 1 are the cents, raised and smaller.
 
 const ROW = 1.08; // em, height of one digit row (matches .odo .strip span)
 const COUNT = [0.9, 1.1, 1.4, 1.8, 2.3, 2.9]; // seconds, by tier
 
-let cols = []; // [{ el, strip, k }] k = power of ten
-let seps = []; // [{ el, k }] separator to the right of column k
+const CENTS = 2; // digits after the point
+
+let cols = []; // [{ el, strip, k }] k = power of ten, in cents
+let seps = []; // [{ el, k }] comma to the right of column k
+
+const toCents = (dollars) => Math.max(0, Math.round(dollars * 100));
 
 export function buildCounter(root, value) {
   root.innerHTML = '';
   root.setAttribute('role', 'img');
-  root.setAttribute('aria-label', '$' + Math.round(value).toLocaleString('en-US'));
+  root.setAttribute('aria-label', '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   setGlow(root, 0);
   cols = [];
   seps = [];
@@ -24,10 +29,17 @@ export function buildCounter(root, value) {
   sym.textContent = '$';
   sym.setAttribute('aria-hidden', 'true');
   root.append(sym);
-  const n = String(Math.max(0, Math.round(value))).length;
+  const n = Math.max(CENTS + 1, String(toCents(value)).length);
   for (let k = n - 1; k >= 0; k--) {
+    if (k === CENTS - 1) {
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.textContent = '.';
+      dot.setAttribute('aria-hidden', 'true');
+      root.append(dot);
+    }
     const el = document.createElement('span');
-    el.className = 'col';
+    el.className = k < CENTS ? 'col cents' : 'col';
     el.setAttribute('aria-hidden', 'true');
     const strip = document.createElement('span');
     strip.className = 'strip';
@@ -39,7 +51,7 @@ export function buildCounter(root, value) {
     el.append(strip);
     root.append(el);
     cols.push({ el, strip, k });
-    if (k > 0 && k % 3 === 0) {
+    if (k > CENTS && (k - CENTS) % 3 === 0) {
       const sep = document.createElement('span');
       sep.className = 'sep';
       sep.textContent = ',';
@@ -65,7 +77,8 @@ function render(v, rate) {
     const speed = rate / 10 ** c.k; // digits per second through this column
     const blur = Math.min(1, Math.max(0, (speed - 10) / 60)) * 3;
     c.strip.style.filter = blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : '';
-    c.el.classList.toggle('off', c.k > 0 && v < 10 ** c.k);
+    // Leading dollar digits slide in as they're reached; $0 always shows
+    c.el.classList.toggle('off', c.k > CENTS && v < 10 ** c.k);
   }
   for (const s of seps) s.el.classList.toggle('off', v < 10 ** s.k);
 }
@@ -75,8 +88,9 @@ function setGlow(root, f) {
   root.style.setProperty('--flare', f.toFixed(3));
 }
 
-/** Count up to `value`. Returns the timeline so the caller can place it. */
-export function playCounter(root, value, tier) {
+/** Count up to `value` dollars. Returns the timeline so the caller can place it. */
+export function playCounter(root, dollars, tier) {
+  const value = toCents(dollars);
   const dur = COUNT[tier] ?? 1.2;
   const st = { v: 0 };
   let lastV = 0, lastT = performance.now(), lastTick = 0, lastStep = -1;

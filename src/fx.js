@@ -198,3 +198,79 @@ export const GrainShader = {
     }
   `,
 };
+
+// --- Light pool: where the overhead light lands on the floor -----------------
+// Not a flat disc: a hot, near-white core that cools into the card's colour,
+// broken up by the grain of the floor, with the faint edge of the light's cone.
+// Dithered so the long falloff doesn't band.
+
+const poolVert = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const poolFrag = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying vec2 vUv;
+
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }
+  float fbm(vec2 p) {
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }
+    return v;
+  }
+
+  void main() {
+    // Stretched toward the viewer: the light comes down at a slight angle
+    vec2 p = (vUv - 0.5) * 2.0;
+    p.y *= 1.18;
+    float r = length(p);
+
+    // Soft falloff: a tight hot core inside a wide, faint spill
+    float core = exp(-r * r * 9.0);
+    float body = exp(-r * r * 3.2);
+    float spill = exp(-r * r * 1.1) * 0.22;
+    // The cone's edge: a faint ring where the light is cut off
+    float rim = smoothstep(0.5, 0.56, r) * (1.0 - smoothstep(0.56, 0.72, r)) * 0.07;
+
+    // Floor texture: mottled concrete plus fine brushed streaks
+    float mottle = fbm(vUv * 9.0);
+    float streak = noise(vec2(vUv.x * 160.0, vUv.y * 6.0));
+    float floorTex = 0.5 + 0.75 * mottle + 0.18 * (streak - 0.5);
+
+    float light = (core * 0.9 + body * 0.55 + spill + rim) * floorTex;
+    // Hot centre runs white, the edges carry the card's colour
+    vec3 col = mix(uColor, mix(uColor, vec3(1.0), 0.65), core) * light;
+    // Dither: break up 8-bit banding in the long gradient
+    col += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
+    // Long, gradual envelope: no visible outer edge, even at a grazing angle
+    float a = uOpacity * 1.35 * pow(1.0 - smoothstep(0.0, 1.0, r), 1.5);
+    gl_FragColor = vec4(col * a, 1.0);
+  }
+`;
+
+export function createLightPool(size = 6) {
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: poolVert,
+    fragmentShader: poolFrag,
+    uniforms: {
+      uColor: { value: new THREE.Color('#ffffff') },
+      uOpacity: { value: 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  return mesh;
+}
