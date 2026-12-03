@@ -243,6 +243,12 @@ const rnd = (a) => (Math.random() - 0.5) * a;
 export async function loadAll() {
   // Canvas text only uses a web font once it has loaded
   await Promise.all(['700 80px Museo', '300 32px Museo'].map((f) => document.fonts.load(f).catch(() => {})));
+  // Each rarity's tag has its own face (style.css); fetch them now, not on the reveal
+  [
+    ['40px Bungee', 'UNCOMMON'],
+    ['40px "Bungee Inline"', 'RARE'],
+    ['40px "Sedgwick Ave Display"', 'Legendary'],
+  ].forEach(([f, txt]) => document.fonts.load(f, txt).catch(() => {}));
   const fileSet = [...new Set(TIERS.flatMap((t) => t.cards.map((c) => c.file)))];
   const [maskImg, packImg, frontImgs, artImgs] = await Promise.all([
     loadImage('/assets/foil-mask.png'),

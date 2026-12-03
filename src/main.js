@@ -520,6 +520,7 @@ function toIdle() {
   gate.rotation.y = 0;
   burst.intensity = 0;
   $('result').classList.add('hidden');
+  $('skip').classList.add('hidden');
   state = 'idle';
   // The pack rises in from below, then the hint appears
   packIntro.y = -2.4;
@@ -550,7 +551,13 @@ function openAnother() {
 function fillResult(tierIndex, card) {
   const t = TIERS[tierIndex];
   document.documentElement.style.setProperty('--tier', t.color);
-  $('result-tier').textContent = t.label;
+  const tag = $('result-tier');
+  tag.className = 't-' + t.id; // each rarity has its own lettering (style.css)
+  tag.innerHTML = '';
+  const word = document.createElement('span');
+  word.className = 'tag';
+  word.textContent = t.label;
+  tag.append(word);
   $('result-name').textContent = card.name;
   $('result-detail').textContent = card.detail ?? '';
   const value = card.value ?? 0;
@@ -605,6 +612,13 @@ function showResult(tierIndex, card) {
   const parts = [...r.children].filter((el) => el.style.display !== 'none');
   const tl = gsap.timeline();
   tl.fromTo(parts, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.7, stagger: 0.08, ease: 'expo.out' });
+  // The tag lands like it was stamped / sprayed on: harder for rarer cards
+  tl.fromTo(
+    '#result-tier .tag',
+    { scale: 1.5 + tierIndex * 0.12, opacity: 0 },
+    { scale: 1, opacity: 1, duration: 0.55, ease: 'back.out(2.2)' },
+    0.02,
+  );
   if (value) tl.add(playCounter(odo, value, tierIndex), 0.25);
   return tl;
 }
@@ -671,6 +685,7 @@ function completeRip() {
   if (state === 'opening') return;
   state = "opening";
   $("hint").classList.add("hidden");
+  gsap.delayedCall(0.6, () => state === 'opening' && $('skip').classList.remove('hidden'));
   haptic([12, 30, 20]);
   sfx.rip();
   const u = pack.userData;
@@ -847,6 +862,7 @@ function playReveal() {
 
   // 7. Flip to the front
   tl.addLabel('flip', `center+=${spinDur + 0.1}`);
+  tl.add(() => $('skip').classList.add('hidden'), 'flip');
   if (rv.turns) {
     // Premium: pops toward you as it turns over, then settles
     tl.to(hero.position, { z: 0.8, duration: 0.35, ease: 'power2.out' }, 'flip');
@@ -878,6 +894,50 @@ function playReveal() {
   // Ease the card into following the pointer, rather than snapping to it
   tl.to(world, { tilt: 1, duration: 1.2, ease: 'power2.inOut' }, 'flip+=0.7');
 }
+
+/**
+ * Skip: dip to black and jump the reveal ahead. Before the stop it lands you
+ * on the stop (you still see your card lock in the light); after that, it
+ * jumps to the flip. The jump skips the callbacks in between, so the state
+ * they would have set is put in place here.
+ */
+let skipping = false;
+function skip() {
+  if (skipping || state !== 'opening' || !master) return;
+  const t = master.time();
+  const stopAt = master.labels.stop;
+  const flipAt = master.labels.flip;
+  if (t >= flipAt) return;
+  skipping = true;
+  $('skip').classList.add('hidden');
+  gsap.to('#fade', {
+    opacity: 1,
+    duration: 0.18,
+    ease: 'power1.in',
+    onComplete() {
+      if (t < stopAt - 0.1) {
+        // Everything the run's callbacks set up: cards out, gate on, stream running
+        pack.visible = false;
+        const ref = streamCamRef();
+        gate.visible = true;
+        gate.rotation.y = Math.atan2(ref.x, ref.z);
+        startMusic();
+        if (!stream.on) Object.assign(stream, { on: true, v: 0 });
+        master.seek(stopAt - 0.06, true);
+        // No catch-up burst of ticks for the cards we flew past
+        Object.assign(stream, { prevS: stream.S, v: 0, idx: Math.round(stream.S / SP) });
+        $('skip').classList.remove('hidden'); // a second press skips the spin
+      } else {
+        master.seek(flipAt, true);
+      }
+      gsap.to('#fade', { opacity: 0, duration: 0.35, ease: 'power2.out', onComplete: () => (skipping = false) });
+    },
+  });
+}
+$('skip').addEventListener('click', (e) => {
+  e.stopPropagation();
+  skip();
+});
 
 $('again').addEventListener('click', openAnother);
 

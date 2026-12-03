@@ -1,4 +1,8 @@
 @import '@fontsource-variable/dm-sans';
+/* Rarity lettering, one face per tier */
+@import '@fontsource/bungee';
+@import '@fontsource/bungee-inline';
+@import '@fontsource/sedgwick-ave-display';
 
 /* Brand type: Museo for display (names, numbers), DM Sans for everything else */
 @font-face {
@@ -124,20 +128,80 @@ button { font-family: var(--body); -webkit-appearance: none; appearance: none; }
 /* Shown and hidden piece by piece from JS */
 #result.hidden > * { opacity: 0; }
 
+/* The rarity is lettered, not badged: each tier has its own hand.
+   They climb one street-sign family: Common is plain Bungee, Uncommon
+   gets a block shadow, Rare an inline cut, Epic a deep 3D block, and the top two
+   are graffiti tags (Grail in gold chrome).
+   Every style carries a dark halo so it reads over the light pool. */
 #result-tier {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.2em;
+  line-height: 1;
+  --halo: 0 2px 2px rgba(0, 0, 0, 0.55), 0 0 22px rgba(0, 0, 0, 0.55);
+}
+#result-tier .tag { display: inline-block; white-space: nowrap; transform-origin: 50% 60%; }
+.wide #result-tier .tag { transform-origin: 0% 60%; }
+
+.t-chrome .tag {
+  font-family: 'Bungee', sans-serif;
+  font-size: 22px;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  /* Dark frosted backing so it reads over the light pool in its own colour;
-     text lifted toward white so darker tiers (purple, blue) stay legible */
-  color: color-mix(in srgb, var(--tier) 72%, #fff);
-  padding: 6px 12px 5px;
-  border-radius: 999px;
-  background: rgba(8, 8, 14, 0.78);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tier) 65%, transparent), 0 4px 18px rgba(0, 0, 0, 0.45);
+  color: #d9dde3;
+  text-shadow: 2px 2px 0 #3b4048, var(--halo);
+}
+
+.t-orange .tag {
+  font-family: 'Bungee', sans-serif;
+  font-size: 26px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #ffb27a;
+  text-shadow: 2px 2px 0 #7a3410, 4px 4px 0 #3a1606, var(--halo);
+  rotate: -2deg;
+}
+
+.t-blue .tag {
+  font-family: 'Bungee Inline', sans-serif;
+  font-size: 32px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #8fcaff;
+  text-shadow: 2px 2px 0 #0b3f7a, 4px 4px 0 #061d3a, 0 0 22px rgba(31, 143, 255, 0.6), var(--halo);
+  rotate: -2deg;
+}
+
+.t-green .tag {
+  font-family: 'Bungee', sans-serif;
+  font-size: 38px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #b4ff9e;
+  text-shadow: 1px 1px 0 #1f7a12, 2px 2px 0 #1a6a0f, 3px 3px 0 #14560b, 4px 4px 0 #0f4208, 5px 5px 0 #0a2e05,
+    0 0 26px rgba(61, 255, 43, 0.55), var(--halo);
+  rotate: -3deg;
+}
+
+.t-purple .tag {
+  font-family: 'Sedgwick Ave Display', cursive;
+  font-size: 58px;
+  padding: 0 0.12em;
+  color: #e8c7ff;
+  -webkit-text-stroke: 1.5px #3b0a5e;
+  paint-order: stroke fill;
+  text-shadow: 4px 5px 0 #2a0640, 0 0 28px rgba(166, 43, 255, 0.9), 0 0 60px rgba(166, 43, 255, 0.5);
+  rotate: -7deg;
+}
+
+.t-gold .tag {
+  font-family: 'Sedgwick Ave Display', cursive;
+  font-size: 66px;
+  padding: 0 0.12em;
+  background: linear-gradient(180deg, #fffbe0 0%, #ffd21a 40%, #a86e00 55%, #ffe680 72%, #fff3b0 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-stroke: 1.5px #4a2a00;
+  rotate: -7deg;
+  filter: drop-shadow(4px 5px 0 #2e1a00) drop-shadow(0 0 22px rgba(255, 210, 26, 0.6));
 }
 
 #result-value {
@@ -310,6 +374,33 @@ button { font-family: var(--body); -webkit-appearance: none; appearance: none; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.45); }
   50% { box-shadow: 0 0 0 8px rgba(255, 255, 255, 0); }
 }
+
+#skip {
+  position: absolute;
+  left: 50%;
+  bottom: max(env(safe-area-inset-bottom), 20px);
+  margin-bottom: 8px;
+  translate: -50% 0;
+  pointer-events: auto;
+  height: 38px;
+  padding: 0 18px 0 20px;
+  border-radius: 999px;
+  border: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: rgba(255, 255, 255, 0.85);
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: opacity 0.4s var(--ease-out), background 0.2s, transform 0.2s var(--ease-out);
+}
+#skip span { margin-left: 4px; font-size: 18px; line-height: 0; position: relative; top: 1px; }
+#skip:hover { background: rgba(255, 255, 255, 0.14); }
+#skip:active { transform: scale(0.95); }
 
 #debug {
   position: absolute;
