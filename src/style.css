@@ -403,6 +403,10 @@ button { font-family: var(--body); -webkit-appearance: none; appearance: none; }
 #skip:active { transform: scale(0.95); }
 
 .embed #debug { display: none; }
+/* Recording a video: no chrome, and CSS transitions snap (they run on the
+   real clock, which the frame-by-frame render doesn't follow) */
+.record #mute, .record #debug, .record #skip { display: none !important; }
+.record *, .record *::before { transition: none !important; }
 
 #debug {
   position: absolute;

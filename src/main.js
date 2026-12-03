@@ -36,11 +36,24 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPrefer
 // foil shading all scale with them), and on a retina screen 1.5x with MSAA
 // looks as clean as 2x for about half the GPU time. If frames still run
 // slow, quality steps down further (see adaptQuality in the loop).
-const QUALITY = devicePixelRatio > 1.25
+// ?record: rendering a video frame by frame (tools/record.mjs). Full
+// resolution and MSAA, no adaptive step-down: speed doesn't matter there.
+const RECORD = new URLSearchParams(location.search).has('record');
+// When recording, time is whatever the recorder says it is: every step is
+// exactly one video frame, however long the frame takes to draw and capture
+const virtual = { ms: 0 };
+if (RECORD) {
+  performance.now = () => virtual.ms;
+  gsap.ticker.remove(gsap.updateRoot);
+}
+const QUALITY = RECORD
+  ? [{ pr: devicePixelRatio, samples: 4 }]
+  : devicePixelRatio > 1.25
   ? [{ pr: 1.5, samples: 2 }, { pr: 1.25, samples: 2 }, { pr: 1, samples: 4 }, { pr: 0.85, samples: 2 }]
   : [{ pr: 1, samples: 4 }, { pr: 1, samples: 2 }, { pr: 0.85, samples: 2 }];
 let quality = 0;
 renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[0].pr));
+document.body.classList.toggle('record', RECORD);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -1132,7 +1145,7 @@ onResize();
   toIdle();
   await warmUp();
   $('loading').classList.add('hidden');
-  renderer.setAnimationLoop(frame);
+  if (!RECORD) renderer.setAnimationLoop(frame); // recording: the recorder steps it
 })();
 
 /**
@@ -1203,6 +1216,21 @@ if (qp) {
 window.__dbg = {
   get master() { return master; },
   open: () => { rip.dir = 1; state = 'ripping'; completeRip(); },
+  /** Recording: advance time by exactly `ms` and draw one frame. */
+  step(ms, px = 0, py = 0) {
+    virtual.ms += ms;
+    pointerRaw.set(px, py);
+    gsap.updateRoot(virtual.ms / 1000);
+    frame();
+  },
+  // A scripted swipe across the top, as if by finger (used for recordings)
+  swipe(duration = 0.75) {
+    if (state !== 'idle') return;
+    Object.assign(rip, { active: false, dir: 1, progress: 0, lastEmit: 0 });
+    state = 'ripping';
+    $('hint').classList.add('hidden');
+    gsap.to(rip, { progress: 1, duration, ease: 'power1.inOut', onComplete: completeRip });
+  },
   get state() { return state; },
   get plan() { return plan; },
   get cards() { return cards; },

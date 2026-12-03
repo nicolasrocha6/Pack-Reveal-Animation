@@ -5,3 +5,4 @@ dist
 # Reference footage (third-party), not part of the project
 *.MP4
 *.mp4
+renders/
