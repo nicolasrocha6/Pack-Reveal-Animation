@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 import { TIERS, loadAll } from './textures.js';
-import { createCard, setCardLit, setCardDetail, disposeCard, CARD_W, CARD_H } from './card.js';
+import { createCard, setCardLit, setCardDetail, setCardOpacity, disposeCard, CARD_W, CARD_H } from './card.js';
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
 import { createBank, setBank, disposeBank, Sparks, GrainShader, createLightPool } from './fx.js';
 import { buildCounter, playCounter } from './value.js';
@@ -28,8 +28,19 @@ const damp = (a, b, rate, dt) => THREE.MathUtils.lerp(a, b, 1 - Math.exp(-rate *
 // --- Renderer / scene ------------------------------------------------------
 
 const canvas = $('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// No antialiasing on the canvas itself: everything is drawn offscreen by the
+// composer (which has its own MSAA), so canvas MSAA would be paid for and unused
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+
+// Render resolution. Pixels are most of the cost here (bloom, MSAA, and the
+// foil shading all scale with them), and on a retina screen 1.5x with MSAA
+// looks as clean as 2x for about half the GPU time. If frames still run
+// slow, quality steps down further (see adaptQuality in the loop).
+const QUALITY = devicePixelRatio > 1.25
+  ? [{ pr: 1.5, samples: 2 }, { pr: 1.25, samples: 2 }, { pr: 1, samples: 4 }, { pr: 0.85, samples: 2 }]
+  : [{ pr: 1, samples: 4 }, { pr: 1, samples: 2 }, { pr: 0.85, samples: 2 }];
+let quality = 0;
+renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY[0].pr));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -154,7 +165,7 @@ scene.add(sparks.points);
 // apply: give the buffer its own MSAA so card edges stay clean, not stair-stepped
 const msaa = new THREE.WebGLRenderTarget(innerWidth, innerHeight, {
   type: THREE.HalfFloatType,
-  samples: devicePixelRatio > 1.5 ? 2 : 4,
+  samples: QUALITY[0].samples,
 });
 const composer = new EffectComposer(renderer, msaa);
 composer.addPass(new RenderPass(scene, camera));
@@ -333,7 +344,6 @@ const runway = (() => {
 })();
 
 const camRef = new THREE.Vector3();
-const sparkPos = new THREE.Vector3();
 
 /** Place every card on the track and light it by how close it is to the gate. */
 function updateStream(dt, t) {
@@ -358,15 +368,15 @@ function updateStream(dt, t) {
   cards.forEach((c, j) => {
     const ud = c.userData;
     if (ud.free) return;
-    const s = j * SP - S;
-    c.visible = !ud.gone && s > TRACK.min + 0.5 && s < WINDOW;
+    const s = j * SP - S - ud.ds; // ds: this card's own drift along the line (the exit)
+    c.visible = !ud.gone && ud.fade > 0.01 && s > TRACK.min + 0.5 && s < WINDOW;
     if (!c.visible) return;
     trackAt(s, c.position);
     const g = Math.exp(-(s * s) / 1.3); // in the light
     const spill = Math.exp(-(s * s) / 12) * 0.15; // neighbours catch a little
     if (g > near) { near = g; nearColor = ud.color; }
     // Lift into the light; bob when slow; lean back and flutter at speed
-    c.position.y += g * 0.12 + Math.sin(t * 1.4 + j) * 0.04 * (1 - spd) + ud.sink;
+    c.position.y += g * 0.12 + Math.sin(t * 1.4 + j) * 0.04 * (1 - spd);
     const yaw = Math.atan2(camRef.x - c.position.x, camRef.z - c.position.z);
     c.rotation.set(
       -spd * 0.22 - g * 0.06,
@@ -374,12 +384,6 @@ function updateStream(dt, t) {
       Math.sin(t * 9 + j) * 0.05 * spd
     );
     ud.lit = Math.min(0.85, DIM * depthFade(s) + (0.8 - DIM) * g + spill) * ud.fade;
-    // Epic and up throw off glitter, so you can spot them coming in the dark
-    const sparkle = [0, 0, 0, 4, 9, 16][ud.tierIndex];
-    if (sparkle && s < 30 && Math.random() < sparkle * dt) {
-      sparkPos.set((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2.6, 0.1).applyEuler(c.rotation).add(c.position);
-      sparks.emit(sparkPos, 1, { speed: 0.5, spread: 0.6, up: 0.6, color: TIERS[ud.tierIndex].color, size: 0.7, life: 0.8 });
-    }
   });
   stream.near = near;
   if (nearColor && !stream.lock) stream.gateColor.lerp(nearColor, 1 - Math.exp(-dt * (6 + spd * 20)));
@@ -421,15 +425,14 @@ function pickCard(tier) {
  *   turns   full spins before the flip
  *   rise    how high it floats while spinning
  *   flash   whiteout on the flip
- *   burst   sparks on the flip
  */
 const REVEAL = [
-  { turns: 0, rise: 0, flash: 0, burst: 0 }, // Common
-  { turns: 0, rise: 0, flash: 0.04, burst: 0 }, // Uncommon
-  { turns: 1, rise: 0.1, flash: 0.1, burst: 30 }, // Rare
-  { turns: 2, rise: 0.2, flash: 0.14, burst: 60 }, // Epic
-  { turns: 2, rise: 0.3, flash: 0.2, burst: 120 }, // Legendary
-  { turns: 3, rise: 0.45, flash: 0.28, burst: 200 }, // Grail
+  { turns: 0, rise: 0, flash: 0 }, // Common
+  { turns: 0, rise: 0, flash: 0.04 }, // Uncommon
+  { turns: 1, rise: 0.1, flash: 0.1 }, // Rare
+  { turns: 2, rise: 0.2, flash: 0.14 }, // Epic
+  { turns: 2, rise: 0.3, flash: 0.2 }, // Legendary
+  { turns: 3, rise: 0.45, flash: 0.28 }, // Grail
 ];
 
 // The stream is richer than the real odds, so it always looks exciting
@@ -486,7 +489,7 @@ function setupRun() {
     const c = createCard(t, tx, j === plan.H ? plan.card.file : undefined);
     c.position.set(0, -0.25, -0.03 - Math.min(j, 16) * 0.004);
     c.visible = false; // hidden inside the pack until it's ripped
-    Object.assign(c.userData, { sink: 0, fade: 1, free: false, gone: false });
+    Object.assign(c.userData, { ds: 0, fade: 1, free: false, gone: false });
     scene.add(c);
     return c;
   });
@@ -521,6 +524,7 @@ function toIdle() {
   burst.intensity = 0;
   $('result').classList.add('hidden');
   $('skip').classList.add('hidden');
+  if (tx && renderer.info.programs?.length) prepareRun(); // first boot: warmUp does it
   state = 'idle';
   // The pack rises in from below, then the hint appears
   packIntro.y = -2.4;
@@ -805,12 +809,9 @@ function playReveal() {
     stream.lock = true;
     stream.gateColor.set(heroColor);
     hero.userData.free = true;
-    const o = new THREE.Vector3(0, 0, 0.3);
     haptic(heroTier >= 4 ? [30, 40, 60] : 25);
     sfx.impact(heroTier);
     resolveMusic();
-    sparks.emit(o, 30 + heroTier * 45, { speed: 2.4 + heroTier * 0.5, spread: 2.2, up: 2, color: heroColor, size: 1.2, life: 1.3 });
-    if (heroTier >= 2) sparks.emit(o, 40, { speed: 2.4, spread: 2, up: 2, color: '#ffffff', size: 0.9, life: 1 });
     // Hand the camera back to the tweened path without a jump
     const k = Math.sqrt(fitScale()) / fitScale();
     view.target.copy(streamCam.target);
@@ -831,13 +832,14 @@ function playReveal() {
   tl.to(view.target, { x: focusT.x, y: focusT.y, z: focusT.z, duration: 0.9, ease: 'power3.out' }, 'stop');
   tl.to(world, { runway: 0, duration: 0.8 }, 'stop+=0.6');
 
-  // Everyone else sinks into the dark
+  // Everyone else: the line moves on without your card. It starts rolling
+  // again (nearest cards first) and fades out as it goes.
   cards.forEach((c, j) => {
     if (j === H) return;
-    const d = Math.min(Math.abs(j - H), 10) * 0.04;
-    tl.to(c.userData, { fade: 0, duration: 0.3 }, `stop+=${0.7 + d}`);
-    tl.to(c.userData, { sink: -5, duration: 0.7, ease: 'power2.in' }, `stop+=${0.9 + d}`);
-    tl.set(c.userData, { gone: true }, `stop+=${1.65 + d}`);
+    const d = Math.min(Math.abs(j - H), 8) * 0.03;
+    tl.to(c.userData, { ds: 9, duration: 1.3, ease: 'power2.in' }, `stop+=${0.45 + d}`);
+    tl.to(c.userData, { fade: 0, duration: 0.7, ease: 'power1.in' }, `stop+=${0.6 + d}`);
+    tl.set(c.userData, { gone: true }, `stop+=${1.8 + d}`);
   });
 
   // 6. Hero takes centre stage (the gate) and spins
@@ -878,11 +880,6 @@ function playReveal() {
   }
   tl.add(() => {
     sfx.reveal(heroTier);
-    if (rv.burst) {
-      const o = new THREE.Vector3(0, 0.15, 0.6);
-      sparks.emit(o, rv.burst, { speed: 2 + heroTier * 0.4, spread: 3, up: 2.2, color: heroColor, size: 1.1, life: 1.4 });
-      sparks.emit(o, rv.burst / 3, { speed: 2.2, spread: 3, up: 2, color: '#ffffff', size: 0.8, life: 1 });
-    }
     if (heroTier >= 4) world.bloom = 0.9;
   }, 'flip+=0.4');
   if (heroTier >= 4) tl.to(world, { bloom: 0.32, duration: 1.2 }, 'flip+=0.5');
@@ -969,6 +966,39 @@ paintMute();
 
 // --- Loop ------------------------------------------------------------------
 
+/** Drop render resolution a step at a time if the device can't keep up. */
+const perf = { slow: 0, window: 0, cooldown: 2 };
+function setQuality(i) {
+  quality = i;
+  const q = QUALITY[i];
+  const pr = Math.min(devicePixelRatio, q.pr);
+  renderer.setPixelRatio(pr);
+  composer.setPixelRatio(pr);
+  for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+    rt.samples = q.samples;
+    rt.dispose(); // re-created with the new sample count on next use
+  }
+  onResize();
+}
+function adaptQuality(rawDt) {
+  // Ignore hitches from tab switches and the like; only sustained slowness counts
+  if (rawDt > 0.25 || quality >= QUALITY.length - 1) return;
+  if (perf.cooldown > 0) {
+    perf.cooldown -= rawDt;
+    return;
+  }
+  perf.window += rawDt;
+  if (rawDt > 1 / 48) perf.slow += rawDt;
+  if (perf.window >= 1.5) {
+    // Over a third of the last 1.5 s spent in slow frames: step down
+    if (perf.slow > 0.5) {
+      setQuality(quality + 1);
+      perf.cooldown = 2;
+    }
+    perf.window = perf.slow = 0;
+  }
+}
+
 const clock = new THREE.Clock();
 const tmp = new THREE.Vector3();
 const shakeOff = new THREE.Vector3();
@@ -976,7 +1006,9 @@ const camPos = new THREE.Vector3();
 const camTarget = new THREE.Vector3();
 
 function frame() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
+  if (state !== 'loading') adaptQuality(rawDt);
   const t = clock.elapsedTime;
   pointer.lerp(pointerRaw, 1 - Math.exp(-dt * 5));
 
@@ -1011,6 +1043,7 @@ function frame() {
   setIntensity(stream.on && !stream.lock ? stream.spd : 0);
   cards.forEach((c) => {
     setCardLit(c, c.userData.lit, 1);
+    setCardOpacity(c, c.userData.fade ?? 1);
     // Smooth print far away, full foil within ~10 units of the camera
     if (c.visible) setCardDetail(c, THREE.MathUtils.clamp((22 - c.position.distanceTo(camera.position)) / 12, 0, 1));
   });
@@ -1097,9 +1130,46 @@ onResize();
   pack = createPack(tx);
   scene.add(pack);
   toIdle();
+  await warmUp();
   $('loading').classList.add('hidden');
   renderer.setAnimationLoop(frame);
 })();
+
+/**
+ * Upload every texture and compile every shader before the first frame, so
+ * nothing stalls the first time a card is dealt or flipped. Hidden cards are
+ * shown just for the compile (three only compiles what's visible).
+ */
+async function warmUp() {
+  const textures = [...tx.arts, tx.cardORM, ...tx.fronts.values(), ...Object.values(tx.pack), tx.crinkle];
+  textures.forEach((t) => t?.isTexture && renderer.initTexture(t));
+  prepareRun();
+  composer.render(); // and the post passes' own shaders and targets
+}
+
+/**
+ * Set up the run's (still hidden) materials with the renderer now, so the
+ * first frame they're seen in doesn't do it for ~90 materials at once. Called
+ * from toIdle, which runs under the black fade between packs.
+ */
+function prepareRun() {
+  const hidden = [];
+  scene.traverse((o) => {
+    if (!o.visible) {
+      hidden.push(o);
+      o.visible = true;
+    }
+  });
+  renderer.compile(scene, camera);
+  // Compiling builds the shaders, but each material's uniforms are only wired
+  // up on its first real draw: do that draw now, into a tiny offscreen target
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(warmTarget);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(prev);
+  hidden.forEach((o) => (o.visible = false));
+}
+const warmTarget = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType });
 
 // Handy for recording: ?tier=gold
 const qp = new URLSearchParams(location.search).get('tier');
@@ -1114,5 +1184,7 @@ window.__dbg = {
   get plan() { return plan; },
   get cards() { return cards; },
   get pack() { return pack; },
-  stream, world, scene, renderer, bloom, view, audioState,
+  get quality() { return QUALITY[quality]; },
+  setQuality,
+  stream, world, scene, renderer, bloom, view, audioState, composer, mirror,
 };

@@ -57,6 +57,7 @@ export function createCard(tierIndex, tx, frontFile = TIERS[tierIndex].cards[0].
   const shine = tier.shine ?? 0.5; // premium cards get more foil and reflection
 
   const back = new THREE.MeshPhysicalMaterial({
+    transparent: true, // always: switching it later would recompile the shader mid-run
     map: tx.arts[tierIndex],
     metalness: 1,
     metalnessMap: tx.cardORM,
@@ -79,6 +80,7 @@ export function createCard(tierIndex, tx, frontFile = TIERS[tierIndex].cards[0].
   });
 
   const front = new THREE.MeshPhysicalMaterial({
+    transparent: true, // always: switching it later would recompile the shader mid-run
     map: frontTex,
     // Satin, like a card behind a slab: a broad sheen, no hot spot over the photo
     roughness: 0.6,
@@ -93,6 +95,7 @@ export function createCard(tierIndex, tx, frontFile = TIERS[tierIndex].cards[0].
   });
 
   const edge = new THREE.MeshStandardMaterial({
+    transparent: true, // always: switching it later would recompile the shader mid-run
     color,
     metalness: 0.9,
     roughness: 0.3,
@@ -152,6 +155,17 @@ export function setCardDetail(card, d) {
   back.bumpScale = ud.foil.bump * d * d;
   back.iridescence = ud.foil.irid * (0.02 + 0.98 * d); // never 0: that would recompile the shader
   back.clearcoat = ud.foil.coat * (0.3 + 0.7 * d);
+}
+
+/** Fade a card out (1 = solid). */
+export function setCardOpacity(card, a) {
+  const ud = card.userData;
+  if (ud.opacity === a) return;
+  ud.opacity = a;
+  ud.mats.forEach((m) => {
+    m.opacity = a;
+    m.depthWrite = a > 0.98; // a fading card shouldn't hide what's behind it
+  });
 }
 
 export function disposeCard(card) {
