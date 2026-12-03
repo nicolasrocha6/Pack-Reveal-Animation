@@ -9,39 +9,39 @@ import * as THREE from 'three';
 //   cards  the cards you can pull at that rarity (one is picked at random);
 //          value is its estimated market value in USD (placeholder figures)
 export const TIERS = [
-  { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.png', weight: 60,
+  { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.webp', weight: 60,
     vivid: 0.35, bright: 0.72, shine: 0.1,
     cards: [
       { file: 'fronts/pikachu.jpg', name: 'Pikachu', detail: '023/128', value: 6.49 },
       { file: 'fronts/celebi.jpg', name: 'Celebi Amazing Rare', detail: 'Vivid Voltage · 009/185', value: 14.25 },
       { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · 151/165', value: 22.8 },
     ] },
-  { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.png', weight: 20,
+  { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.webp', weight: 20,
     vivid: 0.45, bright: 0.7, shine: 0.18,
     cards: [
       { file: 'fronts/mewtwo.jpg', name: 'Mewtwo', detail: 'Legendary Collection · 29/110 · PSA 9', value: 94.99 },
       { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9', value: 239.5 },
     ] },
-  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 10,
+  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.webp', weight: 10,
     vivid: 0.95, bright: 0.95, shine: 0.45,
     cards: [
       { file: 'fronts/groudon.jpg', name: 'Groudon Illustration Rare', detail: 'Delta Reign · 111/105', value: 179.95 },
       { file: 'fronts/mew-gold.jpg', name: 'Mew ex Gold', detail: '2023 Pokémon 151 · 205/165', value: 318.4 },
       { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9', value: 618.75 },
     ] },
-  { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.png', weight: 6,
+  { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.webp', weight: 6,
     vivid: 1.25, bright: 1.08, shine: 0.75,
     cards: [
       { file: 'fronts/zoroark.jpg', name: 'Zoroark SIR', detail: 'White Flare · 143/086 · PSA 10', value: 849.99 },
       { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 10', value: 1849.5 },
     ] },
-  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 3,
+  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.webp', weight: 3,
     vivid: 1.25, bright: 1.0, shine: 0.9,
     cards: [
       { file: 'fronts/rayquaza.jpg', name: 'Rayquaza Secret Rare', detail: 'Dragons Exalted · 128/124 · PSA 10', value: 2412.35 },
       { file: 'fronts/raichu.jpg', name: "Lt. Surge's Raichu 1st Edition", detail: 'Gym Heroes · 28/132 · PSA 10', value: 3587.6 },
     ] },
-  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 1,
+  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.webp', weight: 1,
     vivid: 1.15, bright: 0.95, shine: 1,
     cards: [
       { file: 'fronts/charizard.jpg', name: 'Charizard 1st Edition Holo', detail: '1999 Base Set · 4/102 · PSA 10', value: 418750 },
@@ -63,6 +63,9 @@ function buildArt(img, { vivid, bright }) {
   ctx.putImageData(d, 0, 0);
   return tex(c, true);
 }
+
+// Relative in the build, so the page works from any folder (e.g. inside the portfolio)
+const ASSETS = import.meta.env.BASE_URL + 'assets/';
 
 export const ART_W = 1065;
 export const ART_H = 1477;
@@ -251,10 +254,10 @@ export async function loadAll() {
   ].forEach(([f, txt]) => document.fonts.load(f, txt).catch(() => {}));
   const fileSet = [...new Set(TIERS.flatMap((t) => t.cards.map((c) => c.file)))];
   const [maskImg, packImg, frontImgs, artImgs] = await Promise.all([
-    loadImage('/assets/foil-mask.png'),
-    loadImage('/assets/pack-pokemon.jpg'),
-    Promise.all(fileSet.map((f) => loadImage('/assets/' + f))),
-    Promise.all(TIERS.map((t) => loadImage('/assets/' + t.file))),
+    loadImage(ASSETS + 'foil-mask.webp'),
+    loadImage(ASSETS + 'pack-pokemon.jpg'),
+    Promise.all(fileSet.map((f) => loadImage(ASSETS + f))),
+    Promise.all(TIERS.map((t) => loadImage(ASSETS + t.file))),
   ]);
   const arts = artImgs.map((img, i) => buildArt(img, TIERS[i]));
   return {

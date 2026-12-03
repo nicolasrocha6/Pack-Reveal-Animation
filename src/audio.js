@@ -12,6 +12,13 @@ let muted = localStorage.getItem('lightsout-muted') === '1';
 export const isMuted = () => muted;
 export const audioState = () => ctx?.state ?? 'none';
 
+/** Freeze all sound (the page is paused, e.g. scrolled out of view). */
+export function setSuspended(s) {
+  if (!ctx) return;
+  if (s) ctx.suspend().catch(() => {});
+  else if (ctx.state !== 'running') ctx.resume().catch(() => {});
+}
+
 export function setMuted(m) {
   muted = m;
   localStorage.setItem('lightsout-muted', m ? '1' : '0');

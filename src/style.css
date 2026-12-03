@@ -402,6 +402,8 @@ button { font-family: var(--body); -webkit-appearance: none; appearance: none; }
 #skip:hover { background: rgba(255, 255, 255, 0.14); }
 #skip:active { transform: scale(0.95); }
 
+.embed #debug { display: none; }
+
 #debug {
   position: absolute;
   right: 12px;

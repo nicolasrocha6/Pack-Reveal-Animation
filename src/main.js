@@ -12,7 +12,7 @@ import { createCard, setCardLit, setCardDetail, setCardOpacity, disposeCard, CAR
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
 import { createBank, setBank, disposeBank, Sparks, GrainShader, createLightPool } from './fx.js';
 import { buildCounter, playCounter } from './value.js';
-import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState, onAudioState } from './audio.js';
+import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState, onAudioState, setSuspended } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const BG = new THREE.Color('#07070b');
@@ -579,7 +579,7 @@ const HERO_AT = new THREE.Vector3(0, 0.15, 0.2); // where the card settles
 const HERO_DIR = new THREE.Vector3(0, 0.05, 1).normalize(); // camera looks from here
 function heroFraming() {
   const W = innerWidth, H = innerHeight;
-  const wide = W / H > 1.2 && W >= 900;
+  const wide = W / H > 1.2 && W >= 640; // 640: an inline embed (portfolio) is landscape but not huge
   document.body.classList.toggle('wide', wide);
   const r = $('result');
   const PAD = 1.08; // breathing room for the tilt, float and glow
@@ -1170,6 +1170,29 @@ function prepareRun() {
   hidden.forEach((o) => (o.visible = false));
 }
 const warmTarget = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType });
+
+// --- Embedded (in the portfolio) --------------------------------------------
+// ?embed hides the debug picker. The host page pauses us when we're scrolled
+// out of view, so a hidden WebGL scene never competes with its scrolling:
+//   iframe.contentWindow.postMessage({ packReveal: 'pause' | 'resume' }, '*')
+const EMBED = new URLSearchParams(location.search).has('embed');
+document.body.classList.toggle('embed', EMBED);
+let paused = false;
+function setPaused(p) {
+  if (p === paused || state === 'loading') return;
+  paused = p;
+  renderer.setAnimationLoop(p ? null : frame);
+  if (p) gsap.globalTimeline.pause();
+  else gsap.globalTimeline.resume();
+  setSuspended(p);
+  clock.getDelta(); // don't count the pause as one long frame
+}
+addEventListener('message', (e) => {
+  if (e.source !== parent) return;
+  const a = e.data?.packReveal;
+  if (a === 'pause') setPaused(true);
+  else if (a === 'resume') setPaused(false);
+});
 
 // Handy for recording: ?tier=gold
 const qp = new URLSearchParams(location.search).get('tier');
