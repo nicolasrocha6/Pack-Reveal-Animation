@@ -213,6 +213,22 @@ export const sfx = {
       if (tier >= 3) tone(midi(root + n + 12), { t: t + 0.02 * i, vol: 0.04, decay: 1.6, wet: 0.6 });
     });
   },
+  /** The value counter rolling: a soft mechanical click that rises as it climbs. */
+  count(p) {
+    if (!ready()) return;
+    const t = ctx.currentTime;
+    noise({ t, vol: 0.05, decay: 0.018, freq: 2600 + p * 2400, q: 3 });
+    tone(900 + p * 900, { t, type: 'triangle', vol: 0.03, decay: 0.03 });
+  },
+  /** The value lands: a bright two-note chime, fuller for rarer cards. */
+  cash(tier) {
+    if (!ready()) return;
+    const t = ctx.currentTime;
+    tone(midi(88), { t, type: 'triangle', vol: 0.08, decay: 0.5, wet: 0.5 });
+    tone(midi(95), { t: t + 0.06, type: 'triangle', vol: 0.08, decay: 0.9 + tier * 0.15, wet: 0.6 });
+    if (tier >= 3) tone(midi(100), { t: t + 0.12, vol: 0.04, decay: 1.2, wet: 0.7 });
+    noise({ t, vol: 0.05, decay: 0.12, type: 'highpass', freq: 6000 });
+  },
   /** The flip: an arpeggio that climbs higher and longer the rarer the card. */
   reveal(tier) {
     if (!ready()) return;

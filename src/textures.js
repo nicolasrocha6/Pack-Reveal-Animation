@@ -5,26 +5,27 @@ import * as THREE from 'three';
 //   vivid  colour saturation of the back art (1 = as designed)
 //   bright brightness of the back art
 //   shine  foil / iridescence / reflections (0..1)
-//   front  the card you can pull at that rarity (shown on the reveal)
+//   front  the card you can pull at that rarity (shown on the reveal);
+//          value is its estimated market value in USD (placeholder figures)
 export const TIERS = [
   { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.png', weight: 30,
     vivid: 0.35, bright: 0.72, shine: 0.1,
-    front: { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · PSA 9' } },
+    front: { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · PSA 9', value: 85 } },
   { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.png', weight: 24,
     vivid: 0.45, bright: 0.7, shine: 0.18,
-    front: { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9' } },
+    front: { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9', value: 240 } },
   { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 18,
     vivid: 0.95, bright: 0.95, shine: 0.45,
-    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
+    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9', value: 620 } },
   { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.png', weight: 14,
     vivid: 1.25, bright: 1.08, shine: 0.75,
-    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
+    front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 10', value: 1850 } },
   { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 9,
     vivid: 1.25, bright: 1.0, shine: 0.9,
-    front: { file: 'fronts/kobe.jpg', name: 'Kobe Bryant Auto Patch /15', detail: '2003-04 UD Exquisite · PSA 8' } },
+    front: { file: 'fronts/kobe.jpg', name: 'Kobe Bryant Auto Patch /15', detail: '2003-04 UD Exquisite · PSA 8', value: 48000 } },
   { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 5,
     vivid: 1.15, bright: 0.95, shine: 1,
-    front: { file: 'fronts/mantle.jpg', name: 'Mickey Mantle #311', detail: '1952 Topps · SGC 9' } },
+    front: { file: 'fronts/mantle.jpg', name: 'Mickey Mantle #311', detail: '1952 Topps · SGC 9', value: 2750000 } },
 ];
 
 /** Back art graded by rarity: commons washed out and dim, premiums punchy. */
@@ -134,14 +135,14 @@ export function buildFront(tier) {
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#fff';
-  ctx.font = '800 92px system-ui, -apple-system, sans-serif';
+  ctx.font = '700 92px Museo, "DM Sans Variable", sans-serif';
   ctx.fillText('PLAYER NAME', W / 2, 1130);
   ctx.fillStyle = 'rgba(255,255,255,0.5)';
-  ctx.font = '500 44px system-ui, -apple-system, sans-serif';
+  ctx.font = '600 44px Museo, "DM Sans Variable", sans-serif';
   ctx.fillText('Placeholder card front', W / 2, 1200);
 
   // Tier pill
-  ctx.font = '800 46px system-ui, -apple-system, sans-serif';
+  ctx.font = '700 46px Museo, "DM Sans Variable", sans-serif';
   const label = tier.label.toUpperCase();
   const tw = ctx.measureText(label).width + 80;
   ctx.fillStyle = tier.color;
@@ -203,11 +204,14 @@ function buildPackTextures(maskImg) {
   // Header text
   ctx.textAlign = 'center';
   ctx.fillStyle = '#f2f3f7';
-  ctx.font = '900 84px system-ui, -apple-system, sans-serif';
+  ctx.font = '700 84px Museo, "DM Sans Variable", sans-serif';
+  ctx.letterSpacing = '4px';
   ctx.fillText('LIGHTS OUT', W / 2, H * 0.215);
   ctx.fillStyle = 'rgba(255,255,255,0.45)';
-  ctx.font = '600 32px system-ui, -apple-system, sans-serif';
+  ctx.font = '300 32px Museo, "DM Sans Variable", sans-serif';
+  ctx.letterSpacing = '6px';
   ctx.fillText('1 CARD  ·  SERIES 01', W / 2, H * 0.255);
+  ctx.letterSpacing = '0px';
 
   // Crimped seals: vertical serrations
   const crimp = H * PACK_CRIMP;
@@ -284,6 +288,8 @@ function buildCrinkle() {
 const rnd = (a) => (Math.random() - 0.5) * a;
 
 export async function loadAll() {
+  // Canvas text only uses a web font once it has loaded
+  await Promise.all(['700 80px Museo', '300 32px Museo'].map((f) => document.fonts.load(f).catch(() => {})));
   const fileSet = [...new Set(TIERS.map((t) => t.front?.file).filter(Boolean))];
   const [maskImg, frontImgs, artImgs] = await Promise.all([
     loadImage('/assets/foil-mask.png'),

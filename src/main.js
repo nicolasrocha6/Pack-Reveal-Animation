@@ -11,6 +11,7 @@ import { TIERS, loadAll } from './textures.js';
 import { createCard, setCardLit, disposeCard, CARD_H } from './card.js';
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
 import { createBank, setBank, disposeBank, Sparks, GrainShader } from './fx.js';
+import { buildCounter, playCounter } from './value.js';
 import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState, onAudioState } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,6 +19,11 @@ const BG = new THREE.Color('#07070b');
 const FLOOR_Y = -CARD_H / 2 - 0.35;
 const TOP = CARD_H / 2 + 1.35; // height of the overhead light fixture
 const haptic = (p) => navigator.vibrate?.(p);
+// Smooth pseudo-noise in -1..1: camera sway and shake without per-frame jitter
+const wobble = (t, seed) =>
+  Math.sin(t * 1.7 + seed) * 0.5 + Math.sin(t * 2.9 + seed * 1.3) * 0.3 + Math.sin(t * 5.3 + seed * 2.1) * 0.2;
+// Frame-rate independent easing toward a target
+const damp = (a, b, rate, dt) => THREE.MathUtils.lerp(a, b, 1 - Math.exp(-rate * dt));
 
 // --- Renderer / scene ------------------------------------------------------
 
@@ -85,7 +91,9 @@ const world = {
   gateBoost: 1,
   push: 0, // stream camera creeping in
   fog: 0.032,
+  tilt: 0, // how much the revealed card follows the pointer
 };
+const packIntro = { y: 0 }; // offset for the pack sliding in
 
 // --- Lights ----------------------------------------------------------------
 
@@ -253,8 +261,8 @@ const streamCam = {
     this.target.y += Math.sin(t * 0.6) * 0.08;
     // Creep in as the stream slows; handheld sway; buffeting at speed
     this.pos.copy(SCAM_POS).lerp(SCAM_TGT, world.push * 0.18);
-    this.pos.x += Math.sin(t * 0.7) * 0.12 + (Math.random() - 0.5) * 0.05 * spd;
-    this.pos.y += Math.sin(t * 0.9 + 1.3) * 0.08 + (Math.random() - 0.5) * 0.05 * spd;
+    this.pos.x += Math.sin(t * 0.7) * 0.12 + wobble(t * 7, 3) * 0.035 * spd;
+    this.pos.y += Math.sin(t * 0.9 + 1.3) * 0.08 + wobble(t * 7, 7) * 0.035 * spd;
   },
 };
 
@@ -505,15 +513,57 @@ function toIdle() {
   stopMusic();
   resetPack(pack);
   setupRun();
-  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032 });
+  Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032, tilt: 0 });
   view.pos.set(...VIEWS.idle.pos);
   view.target.set(...VIEWS.idle.target);
   gate.visible = false;
   gate.rotation.y = 0;
   burst.intensity = 0;
   $('result').classList.add('hidden');
-  $('hint').classList.remove('hidden');
   state = 'idle';
+  // The pack rises in from below, then the hint appears
+  packIntro.y = -2.4;
+  gsap.to(packIntro, { y: 0, duration: 1.1, ease: 'expo.out' });
+  gsap.delayedCall(0.6, () => state === 'idle' && $('hint').classList.remove('hidden'));
+}
+
+/** "Open another": dip to black, reset, and bring the next pack in. */
+let switching = false;
+function openAnother() {
+  if (switching || state !== 'done') return;
+  switching = true;
+  gsap.to('#result > *', { opacity: 0, y: -8, duration: 0.25, stagger: 0.03, ease: 'power2.in' });
+  gsap.to(world, { tilt: 0, duration: 0.3 });
+  gsap.to('#fade', {
+    opacity: 1,
+    duration: 0.4,
+    delay: 0.1,
+    ease: 'power2.in',
+    onComplete() {
+      toIdle();
+      gsap.to('#fade', { opacity: 0, duration: 0.7, ease: 'power2.out', onComplete: () => (switching = false) });
+    },
+  });
+}
+
+/** The result panel: pieces rise in one after another, then the value counts up. */
+function showResult(tierIndex) {
+  const t = TIERS[tierIndex];
+  document.documentElement.style.setProperty('--tier', t.color);
+  $('result-tier').textContent = t.label;
+  $('result-name').textContent = t.front?.name ?? 'Placeholder Card';
+  $('result-detail').textContent = t.front?.detail ?? '';
+  const value = t.front?.value ?? 0;
+  const odo = $('odo');
+  $('result-value').style.display = value ? '' : 'none';
+  if (value) buildCounter(odo, value);
+  const r = $('result');
+  r.classList.remove('hidden');
+  const parts = [...r.children].filter((el) => el.style.display !== 'none');
+  const tl = gsap.timeline();
+  tl.fromTo(parts, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.7, stagger: 0.08, ease: 'expo.out' });
+  if (value) tl.add(playCounter(odo, value, tierIndex), 0.25);
+  return tl;
 }
 
 // --- Rip interaction -------------------------------------------------------
@@ -584,6 +634,10 @@ function completeRip() {
   const d = rip.dir || 1;
   setTear(pack, 1, d);
   u.tear.visible = false;
+  // The pack has been tilting with the pointer. Level it out before the cards
+  // rise (they appear after 0.35s), or they would cut through its sides.
+  gsap.to(pack.rotation, { x: 0, y: 0, z: 0, duration: 0.32, ease: 'power2.out' });
+  gsap.to(pack.position, { y: 0, duration: 0.32, ease: 'power2.out' });
 
   // Burst from the opening
   for (let i = 0; i < 9; i++) {
@@ -770,18 +824,14 @@ function playReveal() {
   if (heroTier >= 4) tl.to(world, { bloom: 0.32, duration: 1.2 }, 'flip+=0.5');
   tl.add(() => {
     haptic(15);
-    const t = TIERS[heroTier];
-    const el = $('result-tier');
-    el.textContent = `${t.label} · ${t.id}`;
-    el.style.color = t.color;
-    $('result-name').textContent = t.front?.name ?? 'Placeholder Card';
-    $('result-detail').textContent = t.front?.detail ?? '';
-    $('result').classList.remove('hidden');
+    showResult(heroTier);
     state = 'done';
   }, 'flip+=0.6');
+  // Ease the card into following the pointer, rather than snapping to it
+  tl.to(world, { tilt: 1, duration: 1.2, ease: 'power2.inOut' }, 'flip+=0.7');
 }
 
-$('again').addEventListener('click', () => toIdle());
+$('again').addEventListener('click', openAnother);
 
 // Sound toggle
 const muteBtn = $('mute');
@@ -820,13 +870,13 @@ const camTarget = new THREE.Vector3();
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
-  pointer.lerp(pointerRaw, 1 - Math.pow(0.001, dt));
+  pointer.lerp(pointerRaw, 1 - Math.exp(-dt * 5));
 
   // Pack: idle float + parallax, and the tear while dragging
   if (pack && (state === 'idle' || state === 'ripping')) {
-    pack.position.y = Math.sin(t * 1.3) * 0.05;
-    pack.rotation.y = pointer.x * 0.22;
-    pack.rotation.x = -pointer.y * 0.12;
+    pack.position.y = Math.sin(t * 1.3) * 0.05 + packIntro.y;
+    pack.rotation.y = pointer.x * 0.22 + packIntro.y * 0.12;
+    pack.rotation.x = -pointer.y * 0.12 + packIntro.y * 0.1;
     setTear(pack, rip.progress, rip.dir || 1);
     if (state === 'ripping' && rip.progress > rip.lastEmit + 0.02) {
       const head = tearHead(pack, rip.progress, rip.dir, tmp);
@@ -840,8 +890,13 @@ function frame() {
 
   // Hero follows the pointer once revealed
   if (state === 'done' && hero) {
-    hero.rotation.y = THREE.MathUtils.lerp(hero.rotation.y, hero.userData.finalY + pointer.x * 0.4, 0.1);
-    hero.rotation.x = THREE.MathUtils.lerp(hero.rotation.x, -pointer.y * 0.28, 0.1);
+    const k = world.tilt;
+    hero.rotation.y = damp(hero.rotation.y, hero.userData.finalY + pointer.x * 0.4 * k + Math.sin(t * 0.8) * 0.04 * k, 6, dt);
+    hero.rotation.x = damp(hero.rotation.x, -pointer.y * 0.28 * k, 6, dt);
+    // Gentle float, added on top so it never fights the landing tween
+    const f = Math.sin(t * 1.1) * 0.035 * k;
+    hero.position.y += f - (hero.userData.floatY ?? 0);
+    hero.userData.floatY = f;
   }
 
   if (stream.on) updateStream(dt, t);
@@ -888,7 +943,7 @@ function frame() {
   const s = THREE.MathUtils.lerp(fitScale(), Math.sqrt(fitScale()), world.follow);
   camera.position.copy(camPos).sub(camTarget).multiplyScalar(s).add(camTarget);
   if (world.shake > 0) {
-    shakeOff.set(Math.random() - 0.5, Math.random() - 0.5, 0).multiplyScalar(world.shake);
+    shakeOff.set(wobble(t * 38, 1), wobble(t * 38, 5), 0).multiplyScalar(world.shake * 0.6);
     camera.position.add(shakeOff);
   }
   camera.lookAt(camTarget);

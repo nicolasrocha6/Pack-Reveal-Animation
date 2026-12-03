@@ -1,0 +1,115 @@
+import gsap from 'gsap';
+import { sfx } from './audio.js';
+
+// The card's value rolls up on a mechanical counter: each digit is a strip
+// that scrolls, and a digit only turns over while the one to its right rolls
+// past 9 → 0, like an odometer. Fast columns blur; new leading digits slide
+// in as the number grows. Rarer cards count longer and land harder.
+
+const ROW = 1.08; // em, height of one digit row (matches .odo .strip span)
+const COUNT = [0.9, 1.1, 1.4, 1.8, 2.3, 2.9]; // seconds, by tier
+
+let cols = []; // [{ el, strip, k }] k = power of ten
+let seps = []; // [{ el, k }] separator to the right of column k
+
+export function buildCounter(root, value) {
+  root.innerHTML = '';
+  root.setAttribute('role', 'img');
+  root.setAttribute('aria-label', '$' + Math.round(value).toLocaleString('en-US'));
+  setGlow(root, 0);
+  cols = [];
+  seps = [];
+  const sym = document.createElement('span');
+  sym.className = 'sym';
+  sym.textContent = '$';
+  sym.setAttribute('aria-hidden', 'true');
+  root.append(sym);
+  const n = String(Math.max(0, Math.round(value))).length;
+  for (let k = n - 1; k >= 0; k--) {
+    const el = document.createElement('span');
+    el.className = 'col';
+    el.setAttribute('aria-hidden', 'true');
+    const strip = document.createElement('span');
+    strip.className = 'strip';
+    for (let d = 0; d <= 10; d++) {
+      const s = document.createElement('span');
+      s.textContent = d % 10;
+      strip.append(s);
+    }
+    el.append(strip);
+    root.append(el);
+    cols.push({ el, strip, k });
+    if (k > 0 && k % 3 === 0) {
+      const sep = document.createElement('span');
+      sep.className = 'sep';
+      sep.textContent = ',';
+      sep.setAttribute('aria-hidden', 'true');
+      root.append(sep);
+      seps.push({ el: sep, k });
+    }
+  }
+  render(0, 0);
+}
+
+function render(v, rate) {
+  // Positions from the ones column up: pos_k = digit + carry from below
+  let below = v % 10;
+  const pos = [below];
+  for (let k = 1; k < cols.length; k++) {
+    const p = (Math.floor(v / 10 ** k) % 10) + Math.max(0, below - 9);
+    pos.push(p);
+    below = p;
+  }
+  for (const c of cols) {
+    c.strip.style.transform = `translateY(${-pos[c.k] * ROW}em)`;
+    const speed = rate / 10 ** c.k; // digits per second through this column
+    const blur = Math.min(1, Math.max(0, (speed - 10) / 60)) * 3;
+    c.strip.style.filter = blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : '';
+    c.el.classList.toggle('off', c.k > 0 && v < 10 ** c.k);
+  }
+  for (const s of seps) s.el.classList.toggle('off', v < 10 ** s.k);
+}
+
+/** The glow behind the number: 0 = resting, 1 = full flare. */
+function setGlow(root, f) {
+  root.style.setProperty('--flare', f.toFixed(3));
+}
+
+/** Count up to `value`. Returns the timeline so the caller can place it. */
+export function playCounter(root, value, tier) {
+  const dur = COUNT[tier] ?? 1.2;
+  const st = { v: 0 };
+  let lastV = 0, lastT = performance.now(), lastTick = 0, lastStep = -1;
+  // Tick on the second-highest digit, so it ticks at a readable pace
+  const step = 10 ** Math.max(0, String(Math.round(value)).length - 2);
+  const tl = gsap.timeline();
+  tl.to(st, {
+    v: value,
+    duration: dur,
+    ease: 'expo.out',
+    onUpdate() {
+      const now = performance.now();
+      const rate = Math.abs(st.v - lastV) / Math.max((now - lastT) / 1000, 1e-3);
+      lastV = st.v;
+      lastT = now;
+      render(st.v, rate);
+      const s = Math.floor(st.v / step);
+      if (s !== lastStep && now - lastTick > 45) {
+        lastStep = s;
+        lastTick = now;
+        sfx.count(st.v / value);
+      }
+    },
+    onComplete() {
+      render(value, 0);
+      sfx.cash(tier);
+    },
+  });
+  // Land: the glow behind the number flares and settles, bigger for rarer cards
+  const g = { v: 0.35 + tier * 0.13 };
+  tl.to(g, { v: 0, duration: 1.4, ease: 'power2.out', onUpdate: () => setGlow(root, g.v) }, dur);
+  // Land: a punch that grows with rarity
+  const punch = 1.06 + tier * 0.025;
+  tl.fromTo(root, { scale: punch }, { scale: 1, duration: 0.7, ease: 'elastic.out(1, 0.45)', immediateRender: false }, dur);
+  return tl;
+}
