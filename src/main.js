@@ -11,6 +11,7 @@ import { TIERS, loadAll } from './textures.js';
 import { createCard, setCardLit, disposeCard, CARD_H } from './card.js';
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
 import { createBank, setBank, disposeBank, Sparks, GrainShader } from './fx.js';
+import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const BG = new THREE.Color('#07070b');
@@ -348,6 +349,7 @@ function updateStream(dt, t) {
   if (idx !== stream.idx) {
     stream.idx = idx;
     haptic(spd > 0.4 ? 2 : 7);
+    sfx.tick(spd);
   }
 
   streamCamRef(camRef);
@@ -466,6 +468,7 @@ function teardownRun() {
 
 function toIdle() {
   teardownRun();
+  stopMusic();
   resetPack(pack);
   setupRun();
   Object.assign(world, { hemi: 0.35, flash: 1, bankSpot: 0, bloom: 0.22, whiteout: 0, shake: 0, glow: 0, fov: 35, follow: 0, runway: 0, gate: 0, gateFlick: 1, gateBoost: 1, push: 0, fog: 0.032 });
@@ -486,6 +489,9 @@ function packScreenWidth() {
   const b = new THREE.Vector3(PACK_W / 2, TEAR_Y, 0).project(camera);
   return Math.abs(b.x - a.x) * 0.5 * innerWidth;
 }
+
+// Audio can only start inside a user gesture
+addEventListener('pointerdown', unlock);
 
 canvas.addEventListener('pointerdown', (e) => {
   if (state !== 'idle') return;
@@ -539,6 +545,7 @@ function completeRip() {
   state = "opening";
   $("hint").classList.add("hidden");
   haptic([12, 30, 20]);
+  sfx.rip();
   const u = pack.userData;
   const d = rip.dir || 1;
   setTear(pack, 1, d);
@@ -593,6 +600,7 @@ function playReveal() {
   // 2. Lights out
   tl.addLabel('dark', 'rise+=0.75');
   tl.to(world, { hemi: 0.1, flash: 0, duration: 0.25, ease: 'power1.in' }, 'dark');
+  tl.add(() => startMusic(), 'dark');
 
   // 3. The deal: the stack shoots out, card after card, into a line that
   //    curves away into the dark. The camera drops down beside the gate.
@@ -604,6 +612,7 @@ function playReveal() {
     tl.to(c.position, { x: p.x, y: p.y, z: p.z, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
     tl.to(c.rotation, { y: yaw, duration: 0.9, ease: 'power3.inOut' }, `line+=${j * STAG}`);
     tl.to(c.userData, { lit: DIM, duration: 0.5 }, `line+=${j * STAG + 0.4}`);
+    tl.add(() => sfx.flick(j), `line+=${j * STAG + 0.05}`);
   });
   tl.to(world, { follow: 1, fov: 48, runway: 1, fog: 0.016, duration: 1.6, ease: 'power2.inOut' }, 'line');
   // The gate snaps on
@@ -611,6 +620,7 @@ function playReveal() {
     gate.visible = true;
     gate.rotation.y = Math.atan2(ref.x, ref.z);
     haptic(12);
+    sfx.gateOn();
   }, 'line+=0.9');
   tl.to(world, { gate: 1, bankSpot: 1, glow: 0.35, duration: 0.15 }, 'line+=0.9');
 
@@ -626,6 +636,8 @@ function playReveal() {
     end = plan.T0 + plan.T1 * 0.9;
     const hold = 0.55 + heroTier * 0.06;
     tl.to(world, { gateFlick: 0.35, duration: 0.05 }, `go+=${end + hold * 0.35}`);
+    tl.add(() => sfx.buzz(), `go+=${end + hold * 0.35}`);
+    tl.add(() => sfx.buzz(), `go+=${end + hold * 0.7}`);
     tl.to(world, { gateFlick: 1, duration: 0.05 }, `go+=${end + hold * 0.45}`);
     tl.to(world, { gateFlick: 0.5, duration: 0.04 }, `go+=${end + hold * 0.7}`);
     tl.to(world, { gateFlick: 1, duration: 0.04 }, `go+=${end + hold * 0.78}`);
@@ -649,6 +661,8 @@ function playReveal() {
     hero.userData.free = true;
     const o = new THREE.Vector3(0, 0, 0.3);
     haptic(heroTier >= 4 ? [30, 40, 60] : 25);
+    sfx.impact(heroTier);
+    resolveMusic();
     sparks.emit(o, 30 + heroTier * 45, { speed: 2.4 + heroTier * 0.5, spread: 2.2, up: 2, color: heroColor, size: 1.2, life: 1.3 });
     if (heroTier >= 2) sparks.emit(o, 40, { speed: 2.4, spread: 2, up: 2, color: '#ffffff', size: 0.9, life: 1 });
     // Hand the camera back to the tweened path without a jump
@@ -697,6 +711,7 @@ function playReveal() {
   tl.to(hero.position, { z: 0.2, duration: 0.45, ease: 'power2.in' }, 'flip+=0.35');
   tl.to(hero.rotation, { y: Math.PI * 5, duration: 0.8, ease: 'power3.inOut' }, 'flip');
   tl.to(world, { whiteout: 0.12, duration: 0.05 }, 'flip+=0.4');
+  tl.add(() => sfx.reveal(heroTier), 'flip+=0.4');
   tl.to(world, { whiteout: 0, duration: 0.4 }, 'flip+=0.45');
   tl.add(() => {
     haptic(15);
@@ -710,6 +725,18 @@ function playReveal() {
 }
 
 $('again').addEventListener('click', () => toIdle());
+
+// Sound toggle
+const muteBtn = $('mute');
+const paintMute = () => {
+  muteBtn.textContent = isMuted() ? 'Sound off' : 'Sound on';
+  muteBtn.classList.toggle('off', isMuted());
+};
+muteBtn.addEventListener('click', () => {
+  setMuted(!isMuted());
+  paintMute();
+});
+paintMute();
 
 // --- Loop ------------------------------------------------------------------
 
@@ -734,6 +761,7 @@ function frame() {
       const head = tearHead(pack, rip.progress, rip.dir, tmp);
       sparks.emit(head, 6, { speed: 1.6, spread: 1, up: 1.2, size: 0.8, life: 0.6, dir: new THREE.Vector3(rip.dir * 0.6, 0.3, 0.3) });
       if (Math.floor(rip.progress * 10) > Math.floor(rip.lastEmit * 10)) haptic(4);
+      sfx.tear(rip.progress);
       rip.lastEmit = rip.progress;
     }
   }
@@ -746,6 +774,7 @@ function frame() {
   }
 
   if (stream.on) updateStream(dt, t);
+  setIntensity(stream.on && !stream.lock ? stream.spd : 0);
   cards.forEach((c) => setCardLit(c, c.userData.lit, 1));
 
   // The gate: brightens as each card centres in it, tinted to match
@@ -835,5 +864,5 @@ window.__dbg = {
   get plan() { return plan; },
   get cards() { return cards; },
   get pack() { return pack; },
-  stream, world, scene, renderer, bloom, view,
+  stream, world, scene, renderer, bloom, view, audioState,
 };

@@ -120,3 +120,22 @@ html, body {
   padding: 3px 6px;
   font: inherit;
 }
+
+#mute {
+  position: absolute;
+  top: max(env(safe-area-inset-top), 12px);
+  right: 12px;
+  pointer-events: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.75);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+#mute.off { color: rgba(255, 255, 255, 0.4); }
