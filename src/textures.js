@@ -1,21 +1,47 @@
 import * as THREE from 'three';
 
-// Rarity ladder, lowest to rarest. Names are placeholders.
-// front: the card you can pull at that tier (shown on the reveal)
+// Rarity ladder, lowest to rarest. How vivid and shiny a card is tracks its
+// rarity, so premium cards read as premium at a glance:
+//   vivid  colour saturation of the back art (1 = as designed)
+//   bright brightness of the back art
+//   shine  foil / iridescence / reflections (0..1)
+//   front  the card you can pull at that rarity (shown on the reveal)
 export const TIERS = [
-  { id: 'chrome', label: 'Common', color: '#d7dde6', file: 'card-chrome.png', weight: 40,
+  { id: 'chrome', label: 'Common', color: '#9aa1ab', file: 'card-chrome.png', weight: 30,
+    vivid: 0.35, bright: 0.72, shine: 0.1,
     front: { file: 'fronts/mew.jpg', name: 'Mew ex', detail: '2023 Pokémon 151 · PSA 9' } },
-  { id: 'green', label: 'Uncommon', color: '#3dff2b', file: 'card-green.png', weight: 25,
+  { id: 'orange', label: 'Uncommon', color: '#c8743f', file: 'card-orange.png', weight: 24,
+    vivid: 0.45, bright: 0.7, shine: 0.18,
     front: { file: 'fronts/poliwrath.jpg', name: 'Poliwrath Holo 1st Edition', detail: '2001 Neo Discovery · PSA 9' } },
-  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 15,
+  { id: 'blue', label: 'Rare', color: '#1f8fff', file: 'card-blue.png', weight: 18,
+    vivid: 0.95, bright: 0.95, shine: 0.45,
     front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
-  { id: 'orange', label: 'Epic', color: '#ff6a10', file: 'card-orange.png', weight: 10,
+  { id: 'green', label: 'Epic', color: '#3dff2b', file: 'card-green.png', weight: 14,
+    vivid: 1.25, bright: 1.08, shine: 0.75,
     front: { file: 'fronts/vaporeon.jpg', name: 'Vaporeon ex SIR', detail: '2025 Prismatic Evolutions · PSA 9' } },
-  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 7,
+  { id: 'purple', label: 'Legendary', color: '#a62bff', file: 'card-purple.png', weight: 9,
+    vivid: 1.25, bright: 1.0, shine: 0.9,
     front: { file: 'fronts/kobe.jpg', name: 'Kobe Bryant Auto Patch /15', detail: '2003-04 UD Exquisite · PSA 8' } },
-  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 3,
+  { id: 'gold', label: 'Grail', color: '#ffd21a', file: 'card-gold.png', weight: 5,
+    vivid: 1.15, bright: 0.95, shine: 1,
     front: { file: 'fronts/mantle.jpg', name: 'Mickey Mantle #311', detail: '1952 Topps · SGC 9' } },
 ];
+
+/** Back art graded by rarity: commons washed out and dim, premiums punchy. */
+function buildArt(img, { vivid, bright }) {
+  const [c, ctx] = canvas(ART_W, ART_H);
+  ctx.drawImage(img, 0, 0, ART_W, ART_H);
+  const d = ctx.getImageData(0, 0, ART_W, ART_H);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const l = p[i] * 0.299 + p[i + 1] * 0.587 + p[i + 2] * 0.114;
+    for (let k = 0; k < 3; k++) {
+      p[i + k] = Math.max(0, Math.min(255, (l + (p[i + k] - l) * vivid) * bright));
+    }
+  }
+  ctx.putImageData(d, 0, 0);
+  return tex(c, true);
+}
 
 export const ART_W = 1065;
 export const ART_H = 1477;
@@ -258,19 +284,15 @@ function buildCrinkle() {
 const rnd = (a) => (Math.random() - 0.5) * a;
 
 export async function loadAll() {
-  const loader = new THREE.TextureLoader();
   const fileSet = [...new Set(TIERS.map((t) => t.front?.file).filter(Boolean))];
-  const [maskImg, frontImgs, ...arts] = await Promise.all([
+  const [maskImg, frontImgs, artImgs] = await Promise.all([
     loadImage('/assets/foil-mask.png'),
     Promise.all(fileSet.map((f) => loadImage('/assets/' + f))),
-    ...TIERS.map((t) => loader.loadAsync('/assets/' + t.file)),
+    Promise.all(TIERS.map((t) => loadImage('/assets/' + t.file))),
   ]);
+  const arts = artImgs.map((img, i) => buildArt(img, TIERS[i]));
   // One texture per photo, shared by tiers that use the same card
   const photoTex = new Map(fileSet.map((f, i) => [f, buildPhotoFront(frontImgs[i])]));
-  arts.forEach((t) => {
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
-  });
   return {
     arts,
     cardORM: buildCardORM(maskImg),

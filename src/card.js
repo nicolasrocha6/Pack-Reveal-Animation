@@ -47,6 +47,7 @@ const edgeGeo = new THREE.ExtrudeGeometry(shape, {
 export function createCard(tierIndex, tx) {
   const tier = TIERS[tierIndex];
   const color = new THREE.Color(tier.color);
+  const shine = tier.shine ?? 0.5; // premium cards get more foil and reflection
 
   const back = new THREE.MeshPhysicalMaterial({
     map: tx.arts[tierIndex],
@@ -55,14 +56,14 @@ export function createCard(tierIndex, tx) {
     roughness: 1,
     roughnessMap: tx.cardORM,
     bumpMap: tx.cardORM,
-    bumpScale: 2.5,
-    iridescence: 0.55,
+    bumpScale: 0.8 + shine * 2.4,
+    iridescence: 0.1 + shine * 0.75,
     iridescenceMap: tx.cardORM,
     iridescenceIOR: 1.7,
     iridescenceThicknessMinimum: 180,
     iridescenceThicknessMaximum: 520,
-    clearcoat: 0.6,
-    clearcoatRoughness: 0.12,
+    clearcoat: 0.15 + shine * 0.75,
+    clearcoatRoughness: 0.35 - shine * 0.27,
     emissive: 0xffffff,
     emissiveMap: tx.arts[tierIndex],
     emissiveIntensity: 0,
@@ -107,6 +108,7 @@ export function createCard(tierIndex, tx) {
     tierIndex,
     color,
     mats: [back, front, edge],
+    shine,
     // 0 = in the dark, 1 = fully lit by its light bank
     lit: 0,
   };
@@ -119,8 +121,9 @@ export function setCardLit(card, v, envBoost = 1) {
   card.userData.lit = v;
   back.emissiveIntensity = 0.42 * v;
   front.emissiveIntensity = 0.55 * v;
-  edge.emissiveIntensity = 0.35 * v;
-  const env = 0.05 + 0.9 * v * envBoost;
+  const k = 0.35 + card.userData.shine * 0.9;
+  edge.emissiveIntensity = (0.15 + 0.35 * card.userData.shine) * v;
+  const env = 0.05 + 0.9 * v * envBoost * k;
   back.envMapIntensity = env;
   front.envMapIntensity = env;
   edge.envMapIntensity = env;

@@ -11,7 +11,7 @@ import { TIERS, loadAll } from './textures.js';
 import { createCard, setCardLit, disposeCard, CARD_H } from './card.js';
 import { createPack, resetPack, setTear, tearHead, PACK_W, TEAR_Y } from './pack.js';
 import { createBank, setBank, disposeBank, Sparks, GrainShader } from './fx.js';
-import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState } from './audio.js';
+import { unlock, sfx, startMusic, setIntensity, resolveMusic, stopMusic, isMuted, setMuted, audioState, onAudioState } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const BG = new THREE.Color('#07070b');
@@ -334,6 +334,7 @@ const runway = (() => {
 })();
 
 const camRef = new THREE.Vector3();
+const sparkPos = new THREE.Vector3();
 
 /** Place every card on the track and light it by how close it is to the gate. */
 function updateStream(dt, t) {
@@ -374,6 +375,12 @@ function updateStream(dt, t) {
       Math.sin(t * 9 + j) * 0.05 * spd
     );
     ud.lit = Math.min(0.85, DIM + (0.8 - DIM) * g + spill) * ud.fade;
+    // Epic and up throw off glitter, so you can spot them coming in the dark
+    const sparkle = [0, 0, 0, 4, 9, 16][ud.tierIndex];
+    if (sparkle && s < 30 && Math.random() < sparkle * dt) {
+      sparkPos.set((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2.6, 0.1).applyEuler(c.rotation).add(c.position);
+      sparks.emit(sparkPos, 1, { speed: 0.5, spread: 0.6, up: 0.6, color: TIERS[ud.tierIndex].color, size: 0.7, life: 0.8 });
+    }
   });
   stream.near = near;
   if (nearColor && !stream.lock) stream.gateColor.lerp(nearColor, 1 - Math.exp(-dt * (6 + spd * 20)));
@@ -381,9 +388,7 @@ function updateStream(dt, t) {
 
 // --- Picking what's in the stream -------------------------------------------
 
-function pickTier() {
-  const forced = $('force-tier').value;
-  if (forced !== 'random') return +forced;
+function rollTier() {
   const total = TIERS.reduce((s, t) => s + t.weight, 0);
   let r = Math.random() * total;
   for (let i = 0; i < TIERS.length; i++) {
@@ -392,6 +397,35 @@ function pickTier() {
   }
   return 0;
 }
+
+// Pulling the same card twice in a row feels broken, so a repeat is re-rolled
+// once (it can still happen, just much less often)
+let lastTier = -1;
+function pickTier() {
+  const forced = $('force-tier').value;
+  if (forced !== 'random') return +forced;
+  let t = rollTier();
+  if (t === lastTier) t = rollTier();
+  lastTier = t;
+  return t;
+}
+
+/**
+ * How the reveal plays by rarity. Commons just turn over; the better the
+ * card, the more it spins, the higher it rises and the bigger the flash.
+ *   turns   full spins before the flip
+ *   rise    how high it floats while spinning
+ *   flash   whiteout on the flip
+ *   burst   sparks on the flip
+ */
+const REVEAL = [
+  { turns: 0, rise: 0, flash: 0, burst: 0 }, // Common
+  { turns: 0, rise: 0, flash: 0.04, burst: 0 }, // Uncommon
+  { turns: 1, rise: 0.1, flash: 0.1, burst: 30 }, // Rare
+  { turns: 2, rise: 0.2, flash: 0.14, burst: 60 }, // Epic
+  { turns: 2, rise: 0.3, flash: 0.2, burst: 120 }, // Legendary
+  { turns: 3, rise: 0.45, flash: 0.28, burst: 200 }, // Grail
+];
 
 // The stream is richer than the real odds, so it always looks exciting
 const STREAM_W = [30, 26, 20, 13, 7, 4];
@@ -702,17 +736,38 @@ function playReveal() {
   tl.to(hero.userData, { lit: 0.6, duration: 1.2 }, 'center+=0.3');
   tl.to(view.pos, { x: VIEWS.hero.pos[0], y: VIEWS.hero.pos[1], z: VIEWS.hero.pos[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
   tl.to(view.target, { x: VIEWS.hero.target[0], y: VIEWS.hero.target[1], z: VIEWS.hero.target[2], duration: 1.5, ease: 'power3.inOut' }, 'center');
-  tl.to(hero.position, { x: 0, y: 0.15, z: 0.2, duration: 1.2, ease: 'power3.inOut' }, 'center');
-  tl.to(hero.rotation, { y: Math.PI * 4, duration: 2.1, ease: 'power3.inOut' }, 'center');
+  const rv = REVEAL[heroTier];
+  const spinDur = 1.1 + rv.turns * 0.55;
+  const finalY = Math.PI * (2 * rv.turns + 1);
+  hero.userData.finalY = finalY;
+  tl.to(hero.position, { x: 0, y: 0.15 + rv.rise, z: 0.2, duration: 1.2, ease: 'power3.inOut' }, 'center');
+  tl.to(hero.rotation, { y: Math.PI * 2 * rv.turns, duration: spinDur, ease: rv.turns ? 'power3.inOut' : 'power2.inOut' }, 'center');
 
   // 7. Flip to the front
-  tl.addLabel('flip', 'center+=2.2');
-  tl.to(hero.position, { z: 0.8, duration: 0.35, ease: 'power2.out' }, 'flip');
-  tl.to(hero.position, { z: 0.2, duration: 0.45, ease: 'power2.in' }, 'flip+=0.35');
-  tl.to(hero.rotation, { y: Math.PI * 5, duration: 0.8, ease: 'power3.inOut' }, 'flip');
-  tl.to(world, { whiteout: 0.12, duration: 0.05 }, 'flip+=0.4');
-  tl.add(() => sfx.reveal(heroTier), 'flip+=0.4');
-  tl.to(world, { whiteout: 0, duration: 0.4 }, 'flip+=0.45');
+  tl.addLabel('flip', `center+=${spinDur + 0.1}`);
+  if (rv.turns) {
+    // Premium: pops toward you as it turns over, then settles
+    tl.to(hero.position, { z: 0.8, duration: 0.35, ease: 'power2.out' }, 'flip');
+    tl.to(hero.position, { y: 0.15, z: 0.2, duration: 0.45, ease: 'power2.in' }, 'flip+=0.35');
+    tl.to(hero.rotation, { y: finalY, duration: 0.8, ease: 'power3.inOut' }, 'flip');
+  } else {
+    // Common: just turns over, no fuss
+    tl.to(hero.rotation, { y: finalY, duration: 0.6, ease: 'power2.inOut' }, 'flip');
+  }
+  if (rv.flash) {
+    tl.to(world, { whiteout: rv.flash, duration: 0.05 }, 'flip+=0.4');
+    tl.to(world, { whiteout: 0, duration: 0.4 + rv.flash * 2 }, 'flip+=0.45');
+  }
+  tl.add(() => {
+    sfx.reveal(heroTier);
+    if (rv.burst) {
+      const o = new THREE.Vector3(0, 0.15, 0.6);
+      sparks.emit(o, rv.burst, { speed: 2 + heroTier * 0.4, spread: 3, up: 2.2, color: heroColor, size: 1.1, life: 1.4 });
+      sparks.emit(o, rv.burst / 3, { speed: 2.2, spread: 3, up: 2, color: '#ffffff', size: 0.8, life: 1 });
+    }
+    if (heroTier >= 4) world.bloom = 0.9;
+  }, 'flip+=0.4');
+  if (heroTier >= 4) tl.to(world, { bloom: 0.32, duration: 1.2 }, 'flip+=0.5');
   tl.add(() => {
     haptic(15);
     const t = TIERS[heroTier];
@@ -730,14 +785,28 @@ $('again').addEventListener('click', () => toIdle());
 
 // Sound toggle
 const muteBtn = $('mute');
+// Three states: off (muted by you), blocked (the phone hasn't let audio start:
+// one tap here fixes it), on
 const paintMute = () => {
-  muteBtn.textContent = isMuted() ? 'Sound off' : 'Sound on';
+  const blocked = !isMuted() && audioState() !== 'running';
+  muteBtn.textContent = isMuted() ? 'Sound off' : blocked ? 'Tap for sound' : 'Sound on';
   muteBtn.classList.toggle('off', isMuted());
+  muteBtn.classList.toggle('blocked', blocked);
 };
-muteBtn.addEventListener('click', () => {
-  setMuted(!isMuted());
+// Note whether sound was blocked when the press began: the press itself may
+// unlock audio before the click lands, and that tap shouldn't then mute it
+let wasBlocked = false;
+muteBtn.addEventListener('pointerdown', () => {
+  wasBlocked = !isMuted() && audioState() !== 'running';
+});
+muteBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  unlock();
+  if (!wasBlocked) setMuted(!isMuted());
+  wasBlocked = false;
   paintMute();
 });
+onAudioState(paintMute);
 paintMute();
 
 // --- Loop ------------------------------------------------------------------
@@ -771,7 +840,7 @@ function frame() {
 
   // Hero follows the pointer once revealed
   if (state === 'done' && hero) {
-    hero.rotation.y = THREE.MathUtils.lerp(hero.rotation.y, Math.PI * 5 + pointer.x * 0.4, 0.1);
+    hero.rotation.y = THREE.MathUtils.lerp(hero.rotation.y, hero.userData.finalY + pointer.x * 0.4, 0.1);
     hero.rotation.x = THREE.MathUtils.lerp(hero.rotation.x, -pointer.y * 0.28, 0.1);
   }
 

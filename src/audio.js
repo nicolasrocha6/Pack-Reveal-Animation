@@ -19,6 +19,27 @@ export function setMuted(m) {
 }
 
 let primed = false;
+let silentEl = null;
+const listeners = new Set();
+
+/** Called whenever audio becomes allowed or blocked (for the sound button). */
+export function onAudioState(cb) {
+  listeners.add(cb);
+}
+const notify = () => listeners.forEach((cb) => cb(audioState()));
+
+// A short silent WAV, built in memory
+function silentWavUrl() {
+  const n = 2205; // 0.05 s at 44.1 kHz
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => [...t].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 44100, true); v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
 
 /**
  * Must run inside a user gesture (browsers block audio until then).
@@ -29,9 +50,22 @@ export function unlock() {
   try {
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
   } catch {}
-  if (!ctx) init();
+  // Older iOS: a playing <audio> element switches the page to media playback,
+  // which also lets Web Audio through when the ringer is on silent
+  if (!silentEl) {
+    silentEl = document.createElement('audio');
+    silentEl.src = silentWavUrl();
+    silentEl.loop = true;
+    silentEl.setAttribute('playsinline', '');
+    silentEl.setAttribute('x-webkit-airplay', 'deny');
+  }
+  if (silentEl.paused) silentEl.play().catch(() => {});
+  if (!ctx) {
+    init();
+    ctx.onstatechange = notify;
+  }
   // 'suspended' before the first gesture, 'interrupted' after a call or switching apps
-  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  if (ctx.state !== 'running') ctx.resume().then(notify).catch(() => {});
   // iOS only fully wakes the output when something actually plays inside the gesture
   if (!primed) {
     const b = ctx.createBufferSource();
