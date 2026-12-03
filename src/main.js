@@ -977,6 +977,17 @@ muteBtn.addEventListener('click', (e) => {
 onAudioState(paintMute);
 paintMute();
 
+// Sound is on by default, but browsers only allow it after a gesture: the first
+// touch, click or key anywhere on the page (usually the swipe) switches it on
+const firstGesture = (e) => {
+  if (e.target === muteBtn) return; // the button handles its own press
+  if (!isMuted()) unlock();
+  if (audioState() === 'running') {
+    for (const t of ['pointerdown', 'touchend', 'click', 'keydown']) window.removeEventListener(t, firstGesture, true);
+  }
+};
+for (const t of ['pointerdown', 'touchend', 'click', 'keydown']) window.addEventListener(t, firstGesture, true);
+
 // --- Loop ------------------------------------------------------------------
 
 /** Drop render resolution a step at a time if the device can't keep up. */
