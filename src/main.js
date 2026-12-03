@@ -1190,6 +1190,22 @@ const warmTarget = new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatTy
 //   iframe.contentWindow.postMessage({ packReveal: 'pause' | 'resume' }, '*')
 const EMBED = new URLSearchParams(location.search).has('embed');
 document.body.classList.toggle('embed', EMBED);
+
+// A back button, when the linking page asks for one with ?back=<url>.
+// Only same-site addresses, so the link can't be pointed somewhere else.
+{
+  const back = new URLSearchParams(location.search).get('back');
+  if (back && !EMBED) {
+    try {
+      const url = new URL(back, location.href);
+      if (url.origin === location.origin) {
+        const el = $('back');
+        el.href = url.href;
+        el.classList.remove('hidden');
+      }
+    } catch { /* not a URL: no button */ }
+  }
+}
 let paused = false;
 function setPaused(p) {
   if (p === paused || state === 'loading') return;
